@@ -56,16 +56,16 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
   const filtered = filter === 'All' ? SKINS : SKINS.filter((s) => s.category === filter);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">
-      <div className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <div>
-            <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-800">
+          <div className="min-w-0">
+            <h2 className="font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
               Skins & Unique Powers
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {SKINS.length} skins · Each skin unlocks a distinct active skill triggered with E, Double-Tap, or Skill button
+            <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+              {SKINS.length} skins · Trigger skill with E, Double-Tap, or Skill button
             </p>
           </div>
           <button
@@ -75,14 +75,14 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
               onClose();
             }}
             aria-label="Close skins gallery"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200 px-4 py-2.5 sm:px-5 sm:py-3 dark:border-slate-800">
           {CATEGORIES.map((cat) => (
             <button
               key={cat}
@@ -91,7 +91,7 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
                 soundEngine.playUiClick();
                 setFilter(cat);
               }}
-              className={`shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`h-9 shrink-0 whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors ${
                 filter === cat
                   ? 'bg-slate-900 text-white dark:bg-blue-600'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
@@ -103,7 +103,7 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
         </div>
 
         {/* Skins Grid */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="scroll-touch min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((skin) => {
             const active = skin.id === selectedSkinId;
@@ -166,14 +166,14 @@ export const SkinsModal: React.FC<SkinsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex shrink-0 justify-end border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex shrink-0 justify-end border-t border-slate-200 px-4 py-3 sm:px-5 sm:py-3.5 dark:border-slate-800">
           <button
             type="button"
             onClick={() => {
               soundEngine.playUiClick();
               onClose();
             }}
-            className="rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+            className="h-11 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
           >
             Done
           </button>

@@ -26,11 +26,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">
-      <div className="flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-800">
+          <h2 className="font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
             Settings
           </h2>
           <button
@@ -40,29 +40,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onClose();
             }}
             aria-label="Close settings"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="space-y-5 overflow-y-auto p-5">
+        <div className="scroll-touch min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
           {/* Audio */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
                 <div className="text-sm font-semibold text-slate-900 dark:text-white">
                   Sound Effects
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Synthesized capture chords, trail cuts, and boost feedback
+                  Capture chords, trail cuts, and boost feedback
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => update('soundEnabled', !settings.soundEnabled)}
-                className={`inline-flex h-10 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors ${
+                className={`inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs font-semibold transition-colors ${
                   settings.soundEnabled
                     ? 'bg-blue-600 text-white'
                     : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
@@ -70,11 +70,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 {settings.soundEnabled ? (
                   <>
-                    <Volume2 className="h-4 w-4" /> On
+                    <Volume2 className="h-4 w-4 shrink-0" /> <span>On</span>
                   </>
                 ) : (
                   <>
-                    <VolumeX className="h-4 w-4" /> Off
+                    <VolumeX className="h-4 w-4 shrink-0" /> <span>Off</span>
                   </>
                 )}
               </button>
@@ -112,15 +112,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-2 gap-2">
               {(
                 [
-                  { id: 'light', label: 'Studio Paper Light' },
-                  { id: 'dark', label: 'Midnight Ink Dark' },
+                  { id: 'light', label: 'Studio Light' },
+                  { id: 'dark', label: 'Midnight Dark' },
                 ] as Array<{ id: ArenaTheme; label: string }>
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => update('arenaTheme', opt.id)}
-                  className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                  className={`h-11 truncate rounded-xl border px-3 text-xs font-semibold transition-colors ${
                     settings.arenaTheme === opt.id
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                       : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -141,15 +141,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {(
                 [
                   { id: 'auto', label: 'Auto (All)' },
-                  { id: 'pointer', label: 'Mouse / Touch' },
-                  { id: 'keyboard', label: 'WASD / Arrows' },
+                  { id: 'pointer', label: 'Touch / Mouse' },
+                  { id: 'keyboard', label: 'Keys / Pad' },
                 ] as Array<{ id: ControlScheme; label: string }>
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => update('controlScheme', opt.id)}
-                  className={`rounded-xl border px-2.5 py-2.5 text-xs font-semibold transition-colors ${
+                  className={`h-11 truncate rounded-xl border px-2 text-xs font-semibold transition-colors ${
                     settings.controlScheme === opt.id
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                       : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -178,7 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => update('botDifficulty', opt.id)}
-                  className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                  className={`h-11 truncate rounded-xl border px-2 text-xs font-semibold transition-colors ${
                     settings.botDifficulty === opt.id
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                       : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -207,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => update('graphicsQuality', opt.id)}
-                    className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors ${
+                    className={`h-11 truncate rounded-xl border px-2 text-xs font-semibold transition-colors ${
                       settings.graphicsQuality === opt.id
                         ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                         : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -226,7 +226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => update('cameraShake', !settings.cameraShake)}
-                className={`w-full rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                className={`h-11 w-full truncate rounded-xl border px-3 text-xs font-semibold transition-colors ${
                   settings.cameraShake
                     ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                     : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -239,14 +239,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end border-t border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex shrink-0 justify-end border-t border-slate-200 px-4 py-3 sm:px-5 sm:py-3.5 dark:border-slate-800">
           <button
             type="button"
             onClick={() => {
               soundEngine.playUiClick();
               onClose();
             }}
-            className="rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+            className="h-11 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
           >
             Save & Close
           </button>

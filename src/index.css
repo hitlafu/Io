@@ -15,10 +15,27 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
-    touch-action: none;
+    touch-action: manipulation;
     overscroll-behavior: none;
     -webkit-tap-highlight-color: transparent;
   }
+}
+
+.touch-arena {
+  touch-action: none;
+}
+
+.scroll-touch {
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
 .font-display {

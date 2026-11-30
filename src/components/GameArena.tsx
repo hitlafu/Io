@@ -1,5 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Volume2, VolumeX, Pause, Zap, RotateCcw, Sparkles, Shield } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  Pause,
+  Zap,
+  RotateCcw,
+  Sparkles,
+  Shield,
+  MessageSquare,
+  Mic,
+  MicOff,
+  X,
+} from 'lucide-react';
 import { getCountryByCode } from '../shared/countries';
 import { decodeRle, TerritoryEngine } from '../shared/engine';
 import { getMapById, VOID_CELL } from '../shared/maps';
@@ -9,6 +21,7 @@ import {
   ArenaSize,
   BlastZoneSnapshot,
   BotDifficulty,
+  ChatMessage,
   GameEvent,
   GameSettings,
   MapId,
@@ -22,6 +35,7 @@ import {
 } from '../shared/types';
 import { ArenaRenderer } from '../game/renderer';
 import { soundEngine } from '../game/audio';
+import { CommsWidget, VoiceControlState } from './CommsWidget';
 
 interface GameArenaProps {
   mode: 'solo' | 'multiplayer' | 'demo';
@@ -44,6 +58,13 @@ interface GameArenaProps {
   onSendInput?: (angle: number | null, boost: boolean, power?: boolean) => void;
   onRequestRespawn?: () => void;
   pingMs?: number | null;
+  chatMessages?: ChatMessage[];
+  voice?: VoiceControlState;
+  onSendChat?: (text: string) => void;
+  onJoinVoice?: () => void;
+  onLeaveVoice?: () => void;
+  onToggleVoiceMute?: () => void;
+  onToggleVoiceDeafen?: () => void;
   // Callbacks
   paused: boolean;
   onTogglePause: () => void;
@@ -113,6 +134,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
   onSendInput,
   onRequestRespawn,
   pingMs,
+  chatMessages = [],
+  voice,
+  onSendChat,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
+  onToggleVoiceDeafen,
   paused,
   onTogglePause,
   onToggleMute,
@@ -129,6 +157,18 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const activeSkin = getSkinById(skinId);
 
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [lastSeenChatCount, setLastSeenChatCount] = useState(chatMessages.length);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
+
+  useEffect(() => {
+    if (chatOpen) {
+      setLastSeenChatCount(chatMessages.length);
+    }
+  }, [chatOpen, chatMessages.length]);
+
+  const unreadChatCount = chatOpen ? 0 : Math.max(0, chatMessages.length - lastSeenChatCount);
   const [joystickUi, setJoystickUi] = useState<{
     active: boolean;
     engaged: boolean;
@@ -312,8 +352,14 @@ export const GameArena: React.FC<GameArenaProps> = ({
     window.addEventListener('resize', resizeCanvas);
     window.addEventListener('orientationchange', resizeCanvas);
 
+    let prevGpPower = false;
+    let prevGpPause = false;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (mode === 'demo') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
       const key = e.key.toLowerCase();
       if (key === 'escape' || key === 'p') {
         e.preventDefault();
@@ -677,29 +723,62 @@ export const GameArena: React.FC<GameArenaProps> = ({
       }
 
       let desiredAngle: number | null = null;
+      let gamepadBoost = false;
       const inp = inputRef.current;
 
-      if (inp.joystickActive && inp.joystickEngaged) {
-        desiredAngle = inp.joystickAngle;
-      } else if (inp.lastSource === 'keyboard' && settingsRef.current.controlScheme !== 'pointer') {
-        let kx = 0;
-        let ky = 0;
-        if (inp.keys.has('w') || inp.keys.has('arrowup')) ky -= 1;
-        if (inp.keys.has('s') || inp.keys.has('arrowdown')) ky += 1;
-        if (inp.keys.has('a') || inp.keys.has('arrowleft')) kx -= 1;
-        if (inp.keys.has('d') || inp.keys.has('arrowright')) kx += 1;
-        if (kx !== 0 || ky !== 0) {
-          desiredAngle = Math.atan2(ky, kx);
+      // Poll connected gamepads / controllers (Xbox, PlayStation, handhelds)
+      if (mode !== 'demo' && typeof navigator !== 'undefined' && navigator.getGamepads) {
+        const pads = navigator.getGamepads();
+        const gp = pads?.[0];
+        if (gp && gp.connected) {
+          const axX = gp.axes[0] || 0;
+          const axY = gp.axes[1] || 0;
+          const dpadX = (gp.buttons[15]?.pressed ? 1 : 0) - (gp.buttons[14]?.pressed ? 1 : 0);
+          const dpadY = (gp.buttons[13]?.pressed ? 1 : 0) - (gp.buttons[12]?.pressed ? 1 : 0);
+          if (Math.hypot(axX, axY) > 0.25) {
+            desiredAngle = Math.atan2(axY, axX);
+          } else if (dpadX !== 0 || dpadY !== 0) {
+            desiredAngle = Math.atan2(dpadY, dpadX);
+          }
+          if (gp.buttons[0]?.pressed || gp.buttons[7]?.pressed) {
+            gamepadBoost = true;
+          }
+          const gpPow = Boolean(gp.buttons[2]?.pressed || gp.buttons[1]?.pressed || gp.buttons[4]?.pressed);
+          if (gpPow && !prevGpPower) {
+            inp.powerTriggerPending = true;
+          }
+          prevGpPower = gpPow;
+          const gpPause = Boolean(gp.buttons[9]?.pressed);
+          if (gpPause && !prevGpPause) {
+            onTogglePause();
+          }
+          prevGpPause = gpPause;
         }
-      } else if (
-        inp.lastSource === 'pointer' &&
-        inp.pointerActive &&
-        settingsRef.current.controlScheme !== 'keyboard'
-      ) {
-        desiredAngle = inp.pointerAngle;
       }
 
-      const boostActive = inp.boostHeld || inp.touchBoost;
+      if (desiredAngle === null) {
+        if (inp.joystickActive && inp.joystickEngaged) {
+          desiredAngle = inp.joystickAngle;
+        } else if (inp.lastSource === 'keyboard' && settingsRef.current.controlScheme !== 'pointer') {
+          let kx = 0;
+          let ky = 0;
+          if (inp.keys.has('w') || inp.keys.has('arrowup')) ky -= 1;
+          if (inp.keys.has('s') || inp.keys.has('arrowdown')) ky += 1;
+          if (inp.keys.has('a') || inp.keys.has('arrowleft')) kx -= 1;
+          if (inp.keys.has('d') || inp.keys.has('arrowright')) kx += 1;
+          if (kx !== 0 || ky !== 0) {
+            desiredAngle = Math.atan2(ky, kx);
+          }
+        } else if (
+          inp.lastSource === 'pointer' &&
+          inp.pointerActive &&
+          settingsRef.current.controlScheme !== 'keyboard'
+        ) {
+          desiredAngle = inp.pointerAngle;
+        }
+      }
+
+      const boostActive = inp.boostHeld || inp.touchBoost || gamepadBoost;
 
       let renderPlayers: PlayerSnapshot[] = [];
       let activeTerritory: Int16Array | null = null;
@@ -1083,40 +1162,51 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const powerReady = hud.powerCooldown <= 0;
 
+  const topLeader = hud.leaderboard[0];
+
   return (
     <div
-      className="relative h-dvh w-screen overflow-hidden select-none"
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
+      className="touch-arena relative h-dvh w-screen overflow-hidden select-none"
+      onTouchStart={(e) => {
+        if ((e.target as HTMLElement).closest('[data-comms-panel="true"]')) return;
+        handleTouchStart(e);
+      }}
+      onTouchMove={(e) => {
+        if ((e.target as HTMLElement).closest('[data-comms-panel="true"]')) return;
+        handleTouchMove(e);
+      }}
+      onTouchEnd={(e) => {
+        if ((e.target as HTMLElement).closest('[data-comms-panel="true"]')) return;
+        handleTouchEnd(e);
+      }}
       onTouchCancel={handleTouchEnd}
     >
       <canvas ref={canvasRef} className="block h-full w-full" />
 
       {mode !== 'demo' && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-2.5 sm:p-5">
+        <div className="pt-safe pb-safe pointer-events-none absolute inset-0 flex flex-col justify-between px-2.5 sm:px-5">
           <div className="flex items-start justify-between gap-2 sm:gap-3">
             {/* Top-Left: Local Territory, Score, Perks & Trailing Killed Colors */}
             <div
-              className={`rounded-xl border px-3 py-2 shadow-sm sm:px-3.5 sm:py-2.5 ${
+              className={`rounded-xl border px-2.5 py-2 shadow-sm sm:px-3.5 sm:py-2.5 ${
                 isDark
                   ? 'border-slate-700/80 bg-slate-900/92 text-slate-100'
                   : 'border-slate-200 bg-white/94 text-slate-900'
               }`}
             >
-              <div className="flex items-baseline gap-2">
-                <span className="font-display text-xl font-extrabold tracking-tight font-mono-num sm:text-2xl">
+              <div className="flex items-baseline gap-1.5 sm:gap-2">
+                <span className="font-display text-lg font-extrabold tracking-tight font-mono-num sm:text-2xl">
                   {hud.territoryPct.toFixed(1)}%
                 </span>
                 <span className={`text-[11px] font-medium sm:text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Territory
+                  Area
                 </span>
                 {hud.hasShield && (
                   <Shield className="h-3.5 w-3.5 text-sky-400" aria-label="Shield active" />
                 )}
               </div>
               <div className={`mt-0.5 flex items-center gap-1.5 text-[11px] sm:mt-1 sm:gap-2 sm:text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                <span className="font-mono-num font-semibold">{hud.score.toLocaleString()} pts</span>
+                <span className="font-mono-num font-semibold">{hud.score.toLocaleString()}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num">{hud.kills} cuts</span>
                 {mode === 'multiplayer' && typeof pingMs === 'number' && (
@@ -1126,6 +1216,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   </>
                 )}
               </div>
+              {topLeader && (
+                <div className={`mt-0.5 flex items-center gap-1 text-[10px] sm:hidden ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  <span>#1</span>
+                  <span className="max-w-[78px] truncate font-semibold">{topLeader.name}</span>
+                  <span className="font-mono-num">{topLeader.pct.toFixed(1)}%</span>
+                </div>
+              )}
               {hud.capturedTrophies.length > 0 && (
                 <div className="mt-1.5 flex items-center gap-1 sm:mt-2">
                   {hud.capturedTrophies.slice(-8).map((tSkinId, idx) => (
@@ -1186,7 +1283,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   type="button"
                   onClick={onToggleMute}
                   aria-label={settings.soundEnabled ? 'Mute sound' : 'Unmute sound'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors sm:h-10 sm:w-10 ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
                     isDark
                       ? 'border-slate-700 bg-slate-900/92 text-slate-200 hover:bg-slate-800'
                       : 'border-slate-200 bg-white/94 text-slate-700 hover:bg-slate-100'
@@ -1198,7 +1295,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   type="button"
                   onClick={onTogglePause}
                   aria-label="Pause game"
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors sm:h-10 sm:w-10 ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
                     isDark
                       ? 'border-slate-700 bg-slate-900/92 text-slate-200 hover:bg-slate-800'
                       : 'border-slate-200 bg-white/94 text-slate-700 hover:bg-slate-100'
@@ -1250,8 +1347,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
           </div>
 
           {mode === 'multiplayer' && !hud.alive && (
-            <div className="pointer-events-auto mx-auto flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-6 py-5 text-center shadow-lg dark:border-slate-700 dark:bg-slate-900">
-              <div className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            <div className="pointer-events-auto mx-auto flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-center shadow-lg sm:px-6 sm:py-5 dark:border-slate-700 dark:bg-slate-900">
+              <div className="font-display text-base font-bold text-slate-900 sm:text-lg dark:text-white">
                 {hud.deathReason || 'You were eliminated'}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -1260,7 +1357,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               <button
                 type="button"
                 onClick={onRequestRespawn}
-                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
               >
                 <RotateCcw className="h-4 w-4" />
                 Respawn in Arena
@@ -1268,14 +1365,103 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           )}
 
-          {/* Bottom Row: Minimap + Skill & Dash Action Controls */}
-          <div className="flex items-end justify-between gap-3">
+          {/* Floating Multiplayer Chat & Voice Drawer */}
+          {mode === 'multiplayer' && chatOpen && voice && onSendChat && onJoinVoice && onLeaveVoice && onToggleVoiceMute && onToggleVoiceDeafen && (
             <div
-              className={`overflow-hidden rounded-xl border shadow-sm ${
-                isDark ? 'border-slate-700/80' : 'border-slate-200'
+              data-comms-panel="true"
+              className={`pointer-events-auto mb-2 flex max-h-[55dvh] w-full max-w-xs flex-col overflow-hidden rounded-2xl border p-3 shadow-xl sm:max-w-sm ${
+                isDark
+                  ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                  : 'border-slate-200 bg-white/95 text-slate-900'
               }`}
             >
-              <canvas ref={minimapRef} width={104} height={104} className="block h-[76px] w-[76px] sm:h-[104px] sm:w-[104px]" />
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-display text-xs font-bold">Room Comms</span>
+                <button
+                  type="button"
+                  onClick={() => setChatOpen(false)}
+                  aria-label="Close room chat"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <CommsWidget
+                compact
+                isDark={isDark}
+                localPlayerId={localPlayerId}
+                messages={chatMessages}
+                voice={voice}
+                onSendMessage={onSendChat}
+                onJoinVoice={onJoinVoice}
+                onLeaveVoice={onLeaveVoice}
+                onToggleMute={onToggleVoiceMute}
+                onToggleDeafen={onToggleVoiceDeafen}
+              />
+            </div>
+          )}
+
+          {/* Bottom Row: Minimap + Comms Triggers + Skill & Dash Action Controls */}
+          <div className="flex items-end justify-between gap-2 sm:gap-3">
+            <div className="flex items-end gap-2">
+              <div
+                className={`overflow-hidden rounded-xl border shadow-sm ${
+                  isDark ? 'border-slate-700/80' : 'border-slate-200'
+                }`}
+              >
+                <canvas ref={minimapRef} width={104} height={104} className="block h-[66px] w-[66px] sm:h-[96px] sm:w-[96px]" />
+              </div>
+
+              {mode === 'multiplayer' && voice && (
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setChatOpen((o) => !o)}
+                    aria-label="Toggle room chat and voice"
+                    className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                      chatOpen
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : isDark
+                        ? 'border-slate-700 bg-slate-900/92 text-slate-100 hover:bg-slate-800'
+                        : 'border-slate-200 bg-white/94 text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <MessageSquare className="h-4 w-4" />
+                    {unreadChatCount > 0 && (
+                      <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 font-mono-num text-[10px] font-bold text-white">
+                        {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {onJoinVoice && onToggleVoiceMute && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        if (!voice.joined) onJoinVoice();
+                        else onToggleVoiceMute();
+                      }}
+                      aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute mic' : 'Mute mic'}
+                      className={`flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                        voice.joined
+                          ? voice.muted
+                            ? 'border-red-500 bg-red-600 text-white'
+                            : 'border-emerald-500 bg-emerald-600 text-white'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-900/92 text-slate-100 hover:bg-slate-800'
+                          : 'border-slate-200 bg-white/94 text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      {voice.joined && voice.muted ? (
+                        <MicOff className="h-4 w-4" />
+                      ) : (
+                        <Mic className="h-4 w-4" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="pointer-events-auto flex items-end gap-2">

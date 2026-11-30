@@ -35,22 +35,22 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
   }, [filter]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">
-      <div className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Trophy className="h-5 w-5 text-amber-500" />
-            <div>
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 px-4 py-3.5 sm:px-5 sm:py-4 dark:border-slate-800">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Trophy className="h-5 w-5 shrink-0 text-amber-500" />
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
                 High Score Leaderboard
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                 Ranked by peak territory captured and total score
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() => {
@@ -58,7 +58,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
                 loadLeaderboard(filter);
               }}
               aria-label="Refresh leaderboard"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
@@ -69,7 +69,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
                 onClose();
               }}
               aria-label="Close leaderboard"
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
             >
               <X className="h-5 w-5" />
             </button>
@@ -77,7 +77,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
         </div>
 
         {/* Filter Tabs */}
-        <div className="flex items-center gap-1.5 border-b border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-slate-200 px-4 py-2.5 sm:px-5 sm:py-3 dark:border-slate-800">
           {(
             [
               { id: 'all', label: 'All Matches' },
@@ -92,7 +92,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
                 soundEngine.playUiClick();
                 setFilter(tab.id);
               }}
-              className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              className={`h-9 shrink-0 whitespace-nowrap rounded-lg px-3.5 text-xs font-semibold transition-colors ${
                 filter === tab.id
                   ? 'bg-slate-900 text-white dark:bg-blue-600'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
@@ -104,7 +104,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({ onClose }) =
         </div>
 
         {/* Table Content */}
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        <div className="scroll-touch min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
           {loading && (
             <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
               Loading leaderboard records...

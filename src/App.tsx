@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Play,
   Users,
@@ -7,14 +8,18 @@ import {
   Settings,
   ArrowRight,
   HelpCircle,
-  Map as MapIcon,
   Globe,
+  Globe2,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Lock,
   X,
 } from 'lucide-react';
 import {
   ArenaShape,
   ArenaSize,
+  ChatMessage,
   GameSettings,
   MapId,
   MatchMode,
@@ -22,6 +27,7 @@ import {
   MAX_ROOM_PLAYERS,
   RoomInfo,
   RoomSettings,
+  VoicePeerState,
   WorldTickPayload,
 } from './shared/types';
 import { COUNTRIES, getCountryByCode } from './shared/countries';
@@ -35,6 +41,8 @@ import {
 } from './game/settings';
 import { soundEngine } from './game/audio';
 import { SkinAvatarSvg } from './game/SkinAvatarSvg';
+import { RoomVoiceClient, VoiceSignalPayload } from './game/voice';
+import { VoiceControlState } from './components/CommsWidget';
 import { GameArena } from './components/GameArena';
 import { LoadingScreen } from './components/LoadingScreen';
 import { SkinsModal } from './components/SkinsModal';
@@ -43,6 +51,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { LobbyModal } from './components/LobbyModal';
 import { EndMatchModal, PauseModal } from './components/EndMatchModal';
+import { PlanetWorld3D } from './components/PlanetWorld3D';
 
 type ScreenState = 'LOADING' | 'TITLE' | 'LOBBY' | 'PLAYING_SOLO' | 'PLAYING_MP';
 
@@ -72,7 +81,8 @@ export default function App() {
   // Multiplayer state
   const [joinCode, setJoinCode] = useState(() => {
     const params = new URLSearchParams(window.location.search);
-    return (params.get('room') || '').toUpperCase().slice(0, 6);
+    const raw = (params.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    return /^[A-Z0-9]{4,8}$/.test(raw) ? raw : '';
   });
   const [mpError, setMpError] = useState<string | null>(null);
   const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
@@ -84,6 +94,45 @@ export default function App() {
   const pendingMpTicksRef = useRef<WorldTickPayload[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<number | null>(null);
+
+  // Room Chat & Voice Chat state
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [voiceJoined, setVoiceJoined] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceDeafened, setVoiceDeafened] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voicePeers, setVoicePeers] = useState<VoicePeerState[]>([]);
+  const [speakingIds, setSpeakingIds] = useState<Set<string>>(() => new Set());
+  const voiceClientRef = useRef<RoomVoiceClient | null>(null);
+
+  // Lazily instantiate RoomVoiceClient once & clean up on unmount
+  useEffect(() => {
+    const client = new RoomVoiceClient(
+      (toId: string, signal: VoiceSignalPayload) => {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'voice_signal', toId, signal }));
+        }
+      },
+      (nextSpeaking: Set<string>) => {
+        setSpeakingIds(nextSpeaking);
+      }
+    );
+    voiceClientRef.current = client;
+    return () => {
+      client.stop();
+      voiceClientRef.current = null;
+    };
+  }, []);
+
+  const resetCommsState = useCallback(() => {
+    voiceClientRef.current?.stop();
+    setVoiceJoined(false);
+    setVoiceMuted(false);
+    setVoiceError(null);
+    setVoicePeers([]);
+    setSpeakingIds(new Set());
+    setChatMessages([]);
+  }, []);
 
   // Sync audio & theme
   useEffect(() => {
@@ -210,36 +259,69 @@ export default function App() {
               localMpIdRef.current = msg.playerId;
               setLocalMpId(msg.playerId);
               break;
-            case 'room_joined':
+            case 'room_joined': {
               setMpError(null);
               if (msg.playerId) {
                 localMpIdRef.current = msg.playerId;
                 setLocalMpId(msg.playerId);
               }
               setRoomInfo(msg.room);
+              setChatMessages(Array.isArray(msg.chatHistory) ? msg.chatHistory : []);
+              const peers: VoicePeerState[] = Array.isArray(msg.voicePeers) ? msg.voicePeers : [];
+              setVoicePeers(peers);
+              voiceClientRef.current?.syncPeers(peers, localMpIdRef.current);
               setScreen('LOBBY');
               break;
+            }
             case 'room_updated':
               setRoomInfo(msg.room);
               break;
             case 'room_error':
               setMpError(msg.message || 'Room error');
               break;
-            case 'match_started':
+            case 'match_started': {
               setMpError(null);
               setMatchSummary(null);
               setPaused(false);
               setRoomInfo(msg.room);
+              if (Array.isArray(msg.chatHistory)) {
+                setChatMessages(msg.chatHistory);
+              }
+              if (Array.isArray(msg.voicePeers)) {
+                setVoicePeers(msg.voicePeers);
+                voiceClientRef.current?.syncPeers(msg.voicePeers, localMpIdRef.current);
+              }
               setInitialMpWorld(msg.world);
               latestWorldTickRef.current = msg.world;
               pendingMpTicksRef.current = [];
               setScreen('PLAYING_MP');
               break;
+            }
             case 'world_tick':
               latestWorldTickRef.current = msg.world;
               pendingMpTicksRef.current.push(msg.world);
               if (pendingMpTicksRef.current.length > 60) {
                 pendingMpTicksRef.current.shift();
+              }
+              break;
+            case 'chat_message':
+              if (msg.message && typeof msg.message.id === 'string') {
+                const incoming = msg.message as ChatMessage;
+                setChatMessages((prev) => {
+                  if (prev.some((m) => m.id === incoming.id)) return prev;
+                  return [...prev, incoming].slice(-60);
+                });
+              }
+              break;
+            case 'voice_peers':
+              if (Array.isArray(msg.peers)) {
+                setVoicePeers(msg.peers);
+                voiceClientRef.current?.syncPeers(msg.peers, localMpIdRef.current);
+              }
+              break;
+            case 'voice_signal':
+              if (typeof msg.fromId === 'string' && msg.signal) {
+                voiceClientRef.current?.handleSignal(msg.fromId, msg.signal);
               }
               break;
             case 'match_ended': {
@@ -282,17 +364,18 @@ export default function App() {
           pingIntervalRef.current = null;
         }
         setPingMs(null);
+        resetCommsState();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
       };
     });
-  }, [submitLeaderboardScore]);
+  }, [resetCommsState, submitLeaderboardScore]);
 
   const handleJoinRoom = useCallback(
     async (codeOverride?: string) => {
-      const code = (codeOverride ?? joinCode).toUpperCase().trim();
-      if (code.length < 4) {
+      const code = (codeOverride ?? joinCode).toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+      if (!/^[A-Z0-9]{4,8}$/.test(code)) {
         setMpError('Enter a valid 6-character room code.');
         return;
       }
@@ -385,6 +468,7 @@ export default function App() {
           mapId: soloMapId,
           arenaShape: soloShape,
           isPublic: false,
+          botCount: 0,
         })
       );
     } catch (err) {
@@ -394,8 +478,12 @@ export default function App() {
 
   const handleLeaveRoom = () => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (voiceJoined) {
+        wsRef.current.send(JSON.stringify({ type: 'voice_leave' }));
+      }
       wsRef.current.send(JSON.stringify({ type: 'leave_room' }));
     }
+    resetCommsState();
     setRoomInfo(null);
     setInitialMpWorld(null);
     latestWorldTickRef.current = null;
@@ -404,6 +492,66 @@ export default function App() {
     setPaused(false);
     setScreen('TITLE');
   };
+
+  const handleSendChat = useCallback((text: string) => {
+    const trimmed = text.trim().slice(0, 160);
+    if (!trimmed) return;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'chat_message', text: trimmed }));
+    }
+  }, []);
+
+  const handleJoinVoice = useCallback(async () => {
+    if (!voiceClientRef.current) return;
+    setVoiceError(null);
+    try {
+      await voiceClientRef.current.start(localMpIdRef.current);
+      setVoiceJoined(true);
+      setVoiceMuted(false);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'voice_join', muted: false }));
+      }
+    } catch {
+      setVoiceError('Allow microphone access in your browser to talk live.');
+    }
+  }, []);
+
+  const handleLeaveVoice = useCallback(() => {
+    voiceClientRef.current?.stop();
+    setVoiceJoined(false);
+    setVoiceMuted(false);
+    setSpeakingIds(new Set());
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'voice_leave' }));
+    }
+  }, []);
+
+  const handleToggleVoiceMute = useCallback(() => {
+    const nextMuted = !voiceMuted;
+    voiceClientRef.current?.setMuted(nextMuted);
+    setVoiceMuted(nextMuted);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'voice_mute', muted: nextMuted }));
+    }
+  }, [voiceMuted]);
+
+  const handleToggleVoiceDeafen = useCallback(() => {
+    const nextDeafened = !voiceDeafened;
+    voiceClientRef.current?.setDeafened(nextDeafened);
+    setVoiceDeafened(nextDeafened);
+  }, [voiceDeafened]);
+
+  const voiceState = useMemo<VoiceControlState>(
+    () => ({
+      joined: voiceJoined,
+      muted: voiceMuted,
+      deafened: voiceDeafened,
+      error: voiceError,
+      peers: voicePeers,
+      speakingIds,
+    }),
+    [voiceJoined, voiceMuted, voiceDeafened, voiceError, voicePeers, speakingIds]
+  );
 
   const handleSoloMatchEnd = (summary: MatchSummary) => {
     setMatchSummary(summary);
@@ -417,7 +565,16 @@ export default function App() {
 
   const activeSkin = getSkinById(profile.skinId);
   const selectedCountry = getCountryByCode(profile.countryCode);
-  const isDark = settings.arenaTheme === 'dark';
+  const activeMap = getMapById(soloMapId);
+  const reducedMotion = useReducedMotion();
+
+  const stepSoloPlanet = (delta: number) => {
+    soundEngine.playUiClick();
+    const idx = Math.max(0, MAPS.findIndex((m) => m.id === soloMapId));
+    const next = MAPS[(idx + delta + MAPS.length) % MAPS.length];
+    setSoloMapId(next.id);
+    setSoloShape(next.defaultShape);
+  };
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden">
@@ -429,54 +586,48 @@ export default function App() {
         />
       )}
 
-      {/* Live Background Demo Canvas on Title / Lobby */}
+      {/* Interactive 3D Planetary Background on Title & Lobby */}
       {(screen === 'TITLE' || screen === 'LOBBY') && (
-        <div className="absolute inset-0">
-          <GameArena
-            mode="demo"
-            mapId={soloMapId}
-            arenaShape={soloShape}
-            playerName={profile.name}
-            countryCode={profile.countryCode}
-            skinId={profile.skinId}
-            settings={settings}
-            paused={false}
-            onTogglePause={() => {}}
-            onToggleMute={handleToggleMute}
-            onMatchEnd={() => {}}
+        <div className="pointer-events-none absolute inset-0">
+          <PlanetWorld3D
+            mode="backdrop"
+            selectedMapId={screen === 'LOBBY' && roomInfo ? roomInfo.settings.mapId : soloMapId}
           />
           <div
-            className={`absolute inset-0 ${
-              isDark ? 'bg-slate-950/65' : 'bg-slate-100/60'
-            }`}
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(4,6,14,0.45) 0%, rgba(4,6,14,0.18) 42%, rgba(4,6,14,0.72) 100%)',
+            }}
           />
         </div>
       )}
 
       {/* Title Screen */}
       {screen === 'TITLE' && (
-        <div className="relative z-10 flex h-dvh w-full flex-col overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between gap-4 p-4 sm:p-6 lg:p-8">
+        <div className="scroll-touch pt-safe pb-safe relative z-10 flex h-dvh w-full flex-col overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between gap-3.5 px-3.5 py-3 sm:gap-4 sm:p-6 lg:p-7">
             {/* Top Utility Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300 sm:gap-2 sm:text-xs">
                 <span>{SKINS.length} Skins</span>
                 <span aria-hidden="true">·</span>
-                <span>{MAPS.length} Maps</span>
+                <span>{MAPS.length} 3D Planets</span>
                 <span aria-hidden="true">·</span>
                 <span>{MAX_ROOM_PLAYERS}-Player Rooms</span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     soundEngine.playUiClick();
                     setOpenModal('rules');
                   }}
-                  className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white/95 px-3 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:bg-slate-800"
+                  aria-label="How to Play"
+                  className="inline-flex h-10 min-w-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-slate-900/90 px-2.5 text-xs font-semibold text-slate-100 shadow-sm transition-colors hover:bg-slate-800 sm:px-3"
                 >
-                  <HelpCircle className="h-4 w-4" />
+                  <HelpCircle className="h-4 w-4 shrink-0 text-sky-400" />
                   <span className="hidden sm:inline">How to Play</span>
                 </button>
                 <button
@@ -485,10 +636,11 @@ export default function App() {
                     soundEngine.playUiClick();
                     setOpenModal('leaderboard');
                   }}
-                  className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white/95 px-3.5 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-slate-900/90 px-2.5 text-xs font-semibold text-slate-100 shadow-sm transition-colors hover:bg-slate-800 sm:px-3.5"
                 >
-                  <Trophy className="h-4 w-4 text-amber-500" />
-                  <span>Leaderboard</span>
+                  <Trophy className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>Ranks</span>
+                  <span className="hidden sm:inline">· Board</span>
                 </button>
                 <button
                   type="button"
@@ -496,19 +648,24 @@ export default function App() {
                     soundEngine.playUiClick();
                     setOpenModal('settings');
                   }}
-                  className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white/95 px-3.5 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:bg-slate-800"
+                  className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-white/15 bg-slate-900/90 px-2.5 text-xs font-semibold text-slate-100 shadow-sm transition-colors hover:bg-slate-800 sm:px-3.5"
                 >
-                  <Settings className="h-4 w-4" />
+                  <Settings className="h-4 w-4 shrink-0 text-slate-300" />
                   <span>Settings</span>
                 </button>
               </div>
             </div>
 
-            {/* Center Brand Lockup + Balanced 2-Column Play Panel */}
-            <div className="my-auto flex w-full flex-col items-center">
-              <div className="mb-4 flex flex-col items-center text-center sm:mb-5">
-                <div className="mb-2 flex items-center gap-3">
-                  <svg width="42" height="42" viewBox="0 0 88 88" fill="none" aria-hidden="true">
+            {/* Center Brand Lockup + Active 3D Planet Lore Banner + Main Deck */}
+            <div className="my-auto flex w-full flex-col items-center gap-3 sm:gap-4">
+              <motion.div
+                initial={reducedMotion ? undefined : { opacity: 0, y: -10 }}
+                animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
+                transition={{ duration: 0.35 }}
+                className="flex flex-col items-center text-center"
+              >
+                <div className="mb-1.5 flex items-center gap-2.5 sm:gap-3">
+                  <svg width="38" height="38" viewBox="0 0 88 88" fill="none" aria-hidden="true" className="shrink-0 sm:h-[42px] sm:w-[42px]">
                     <rect x="8" y="14" width="32" height="32" rx="8" fill="#B91C1C" />
                     <rect x="8" y="8" width="32" height="32" rx="8" fill="#EF4444" />
                     <rect x="48" y="14" width="32" height="32" rx="8" fill="#1D4ED8" />
@@ -518,19 +675,80 @@ export default function App() {
                     <rect x="48" y="54" width="32" height="28" rx="8" fill="#B45309" />
                     <rect x="48" y="48" width="32" height="28" rx="8" fill="#F59E0B" />
                   </svg>
-                  <h1 className="font-display text-3xl font-extrabold tracking-tight text-balance text-slate-900 sm:text-5xl dark:text-white">
+                  <h1 className="font-display text-3xl font-extrabold tracking-tight text-balance text-white sm:text-5xl">
                     ChromaLoop
                   </h1>
                 </div>
-                <p className="max-w-lg text-xs text-balance text-slate-600 sm:text-sm dark:text-slate-300">
-                  Draw smooth territory loops, cut exposed opponent lines, and glide safely along every arena edge.
+                <p className="max-w-lg text-xs text-balance text-slate-300 sm:text-sm">
+                  Draw smooth territory loops across planetary worlds, cut opponent lines, and chat or talk live.
                 </p>
-              </div>
+              </motion.div>
 
-              <div className="w-full overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900">
+              {/* Active Background Planet Lore Card */}
+              <motion.div
+                initial={reducedMotion ? undefined : { opacity: 0, y: 8 }}
+                animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, delay: 0.05 }}
+                className="flex w-full flex-col justify-between gap-2.5 rounded-2xl border border-white/15 bg-slate-950/90 px-4 py-3 text-white shadow-xl sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: activeMap.planetVisual.atmosphere }}
+                    />
+                    <span className="font-display text-sm font-bold text-white">
+                      {activeMap.planetName}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      · {activeMap.planetType} · {activeMap.planetGravity} · {activeMap.planetTemp}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-slate-300">
+                    {activeMap.planetDescription}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => stepSoloPlanet(-1)}
+                    aria-label="Previous planet"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-slate-900 text-slate-200 transition-colors hover:bg-slate-800"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepSoloPlanet(1)}
+                    aria-label="Next planet"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-slate-900 text-slate-200 transition-colors hover:bg-slate-800"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      setOpenModal('maps');
+                    }}
+                    className="inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500 px-3.5 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-400"
+                  >
+                    <Globe2 className="h-4 w-4 shrink-0" />
+                    <span>3D Worlds</span>
+                  </button>
+                </div>
+              </motion.div>
+
+              <motion.div
+                initial={reducedMotion ? undefined : { opacity: 0, y: 12 }}
+                animate={reducedMotion ? undefined : { opacity: 1, y: 0 }}
+                transition={{ type: 'spring', stiffness: 280, damping: 26, delay: 0.08 }}
+                className="w-full overflow-hidden rounded-2xl border border-white/15 bg-white/95 shadow-2xl dark:bg-slate-900/95"
+              >
                 <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0 dark:divide-slate-800">
                   {/* Left Column: Player Identity, Arena Config & Primary Launch */}
-                  <div className="flex flex-col justify-between p-4 sm:p-5 lg:col-span-7">
+                  <div className="flex flex-col justify-between p-3.5 sm:p-5 lg:col-span-7">
                     <div className="space-y-3">
                       {/* Identity Row: Skin Avatar + Nickname + Skins Button */}
                       <div className="flex items-center gap-2">
@@ -541,6 +759,7 @@ export default function App() {
                             setOpenModal('skins');
                           }}
                           title="Choose Skin"
+                          aria-label="Choose skin avatar"
                           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 transition-colors hover:border-blue-500 dark:border-slate-700 dark:bg-slate-800"
                         >
                           <SkinAvatarSvg skinId={profile.skinId} size={30} />
@@ -569,7 +788,7 @@ export default function App() {
                           }}
                           className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                         >
-                          <Palette className="h-4 w-4" style={{ color: activeSkin.fill }} />
+                          <Palette className="h-4 w-4 shrink-0" style={{ color: activeSkin.fill }} />
                           <span>Skins</span>
                         </button>
                       </div>
@@ -581,7 +800,7 @@ export default function App() {
                             Country
                           </label>
                           <div className="relative flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50 px-3 dark:border-slate-700 dark:bg-slate-800">
-                            <span className="mr-2 text-base leading-none" aria-hidden="true">
+                            <span className="mr-2 shrink-0 text-base leading-none" aria-hidden="true">
                               {selectedCountry.flag}
                             </span>
                             <select
@@ -611,13 +830,18 @@ export default function App() {
                             soundEngine.playUiClick();
                             setOpenModal('maps');
                           }}
-                          className="flex h-11 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-left transition-colors hover:border-blue-500 sm:col-span-7 dark:border-slate-700 dark:bg-slate-800"
+                          className="flex h-11 min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 text-left transition-colors hover:border-blue-500 sm:col-span-7 dark:border-slate-700 dark:bg-slate-800"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <MapIcon className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                            <span
+                              className="h-3.5 w-3.5 shrink-0 rounded-full"
+                              style={{
+                                background: `radial-gradient(circle at 30% 30%, ${activeMap.planetVisual.accent}, ${activeMap.planetVisual.primary})`,
+                              }}
+                            />
                             <div className="min-w-0">
                               <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
-                                {getMapById(soloMapId).name} ·{' '}
+                                {activeMap.name} ·{' '}
                                 {ARENA_SHAPES.find((s) => s.id === soloShape)?.label || soloShape}
                               </div>
                               <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
@@ -625,8 +849,8 @@ export default function App() {
                               </div>
                             </div>
                           </div>
-                          <span className="shrink-0 text-xs font-semibold text-blue-600 dark:text-blue-400">
-                            Map
+                          <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-blue-600 dark:text-blue-400">
+                            3D Map
                           </span>
                         </button>
                       </div>
@@ -642,7 +866,7 @@ export default function App() {
                                 soundEngine.playUiClick();
                                 setSoloSize(sz);
                               }}
-                              className={`flex-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                              className={`flex-1 whitespace-nowrap rounded-lg text-[11px] font-semibold transition-colors ${
                                 soloSize === sz
                                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
                                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -661,7 +885,7 @@ export default function App() {
                                 soundEngine.playUiClick();
                                 setSoloMode(m);
                               }}
-                              className={`flex-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                              className={`flex-1 whitespace-nowrap rounded-lg text-[11px] font-semibold transition-colors ${
                                 soloMode === m
                                   ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
                                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -681,27 +905,27 @@ export default function App() {
                         onClick={handleStartSolo}
                         className="inline-flex h-12 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-4 font-display text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-700 active:scale-[0.99]"
                       >
-                        <Play className="h-4 w-4 fill-current" />
-                        Play Solo
+                        <Play className="h-4 w-4 shrink-0 fill-current" />
+                        <span>Play Solo</span>
                       </button>
                       <button
                         type="button"
                         onClick={handleQuickMatch}
                         className="inline-flex h-12 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-emerald-600 px-4 font-display text-sm font-bold text-white shadow-sm transition-colors hover:bg-emerald-700 active:scale-[0.99]"
                       >
-                        <Globe className="h-4 w-4" />
-                        Auto-Join Public
+                        <Globe className="h-4 w-4 shrink-0" />
+                        <span>Join Public</span>
                       </button>
                     </div>
                   </div>
 
                   {/* Right Column: Open Public Rooms (8 Max) & Friend Room Codes */}
-                  <div className="flex flex-col justify-between p-4 sm:p-5 lg:col-span-5">
+                  <div className="flex flex-col justify-between p-3.5 sm:p-5 lg:col-span-5">
                     <div>
-                      <div className="mb-2.5 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                          <Globe className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>Public Rooms ({MAX_ROOM_PLAYERS} Max)</span>
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                          <Globe className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                          <span className="truncate">Public Rooms ({MAX_ROOM_PLAYERS} Max)</span>
                         </div>
                         <button
                           type="button"
@@ -710,16 +934,16 @@ export default function App() {
                             fetchPublicRooms();
                           }}
                           aria-label="Refresh public rooms"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
                         >
                           <RefreshCw className={`h-3.5 w-3.5 ${loadingRooms ? 'animate-spin' : ''}`} />
                         </button>
                       </div>
 
-                      <div className="max-h-40 space-y-2 overflow-y-auto pr-0.5">
+                      <div className="scroll-touch max-h-36 space-y-2 overflow-y-auto pr-0.5 sm:max-h-40">
                         {publicRooms.length === 0 ? (
                           <div className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                            Click Auto-Join Public to launch an open {MAX_ROOM_PLAYERS}-player arena.
+                            Tap Join Public to launch an open {MAX_ROOM_PLAYERS}-player arena.
                           </div>
                         ) : (
                           publicRooms.map((r) => (
@@ -727,22 +951,22 @@ export default function App() {
                               key={r.code}
                               className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-800/70"
                             >
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
-                                  <span className="font-mono-num">{r.code}</span>
+                                  <span className="shrink-0 font-mono-num">{r.code}</span>
                                   <span className="text-slate-400">·</span>
                                   <span className="truncate font-medium">
                                     {getMapById(r.settings.mapId).name}
                                   </span>
                                 </div>
-                                <div className="text-[11px] capitalize text-slate-500 dark:text-slate-400">
+                                <div className="truncate text-[11px] capitalize text-slate-500 dark:text-slate-400">
                                   {r.settings.arenaShape} · {r.players.length}/{r.maxPlayers || MAX_ROOM_PLAYERS} players
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => handleJoinRoom(r.code)}
-                                className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+                                className="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
                               >
                                 Join
                               </button>
@@ -752,26 +976,35 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="mt-4 border-t border-slate-200 pt-3.5 dark:border-slate-800">
-                      <div className="mb-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                        Private Room with Friends
+                    <div className="mt-3.5 border-t border-slate-200 pt-3.5 dark:border-slate-800">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          <Lock className="h-3.5 w-3.5 text-emerald-500" />
+                          <span>Private Invite-Only Room</span>
+                        </span>
+                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          0 AI Bots
+                        </span>
                       </div>
+                      <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        Real people with your code only — start solo anytime while friends join live.
+                      </p>
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                         <button
                           type="button"
                           onClick={handleCreateRoom}
-                          className="inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                          className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                         >
-                          <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                          Create Code
+                          <Users className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span>Create Private</span>
                         </button>
 
-                        <div className="flex h-10 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+                        <div className="flex h-11 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
                           <input
                             type="text"
-                            maxLength={6}
+                            maxLength={8}
                             value={joinCode}
-                            onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                            onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                             placeholder="ROOM CODE"
                             className="w-full min-w-0 bg-transparent px-3 font-mono-num text-xs font-bold tracking-wider text-slate-900 uppercase outline-none placeholder:font-sans placeholder:font-medium placeholder:tracking-normal placeholder:text-slate-400 dark:text-white"
                           />
@@ -779,7 +1012,7 @@ export default function App() {
                             type="button"
                             onClick={() => handleJoinRoom()}
                             aria-label="Join Room"
-                            className="flex shrink-0 items-center justify-center bg-slate-900 px-3 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
+                            className="flex w-11 shrink-0 items-center justify-center bg-slate-900 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
                           >
                             <ArrowRight className="h-4 w-4" />
                           </button>
@@ -794,12 +1027,12 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             </div>
 
             {/* Flat Control Hint Footer */}
-            <div className="text-center text-[11px] font-medium text-slate-600 sm:text-xs dark:text-slate-400">
-              Mouse / WASD / Drag Joystick Move · Space / Click Dash · E / 2xTap Skin Skill · Esc Pause
+            <div className="text-center text-[11px] font-medium text-slate-300/90 sm:text-xs">
+              Touch / Mouse / WASD / Gamepad Move · Space / Button Dash · E / 2xTap Skill · Voice & Chat in Rooms
             </div>
           </div>
         </div>
@@ -810,6 +1043,13 @@ export default function App() {
         <LobbyModal
           room={roomInfo}
           localPlayerId={localMpId}
+          chatMessages={chatMessages}
+          voice={voiceState}
+          onSendChat={handleSendChat}
+          onJoinVoice={handleJoinVoice}
+          onLeaveVoice={handleLeaveVoice}
+          onToggleVoiceMute={handleToggleVoiceMute}
+          onToggleVoiceDeafen={handleToggleVoiceDeafen}
           onUpdateSettings={(nextSettings: Partial<RoomSettings>) => {
             if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               wsRef.current.send(
@@ -866,6 +1106,13 @@ export default function App() {
           latestWorldTickRef={latestWorldTickRef}
           pendingWorldTicksRef={pendingMpTicksRef}
           pingMs={pingMs}
+          chatMessages={chatMessages}
+          voice={voiceState}
+          onSendChat={handleSendChat}
+          onJoinVoice={handleJoinVoice}
+          onLeaveVoice={handleLeaveVoice}
+          onToggleVoiceMute={handleToggleVoiceMute}
+          onToggleVoiceDeafen={handleToggleVoiceDeafen}
           onSendInput={(angle, boost, power) => {
             if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               wsRef.current.send(JSON.stringify({ type: 'input', angle, boost, power: Boolean(power) }));
@@ -969,22 +1216,22 @@ export default function App() {
       )}
 
       {openModal === 'rules' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex shrink-0 items-center justify-between">
-              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
+          <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex shrink-0 items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-slate-900 sm:text-xl dark:text-white">
                 How to Play
               </h2>
               <button
                 type="button"
                 onClick={() => setOpenModal('none')}
                 aria-label="Close instructions"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <ul className="mt-4 min-h-0 flex-1 space-y-3 overflow-y-auto text-sm text-slate-600 dark:text-slate-300">
+            <ul className="scroll-touch mt-4 min-h-0 flex-1 space-y-3 overflow-y-auto text-sm text-slate-600 dark:text-slate-300">
               <li>
                 <strong className="text-slate-900 dark:text-white">1. Claim Territory:</strong> Leave your colored zone to draw a smooth trail, then return inside your zone to capture the enclosed area.
               </li>
@@ -995,13 +1242,13 @@ export default function App() {
                 <strong className="text-slate-900 dark:text-white">3. Cut & Absorb Opponents:</strong> Cross an opponent&apos;s exposed trail to claim all their territory and add their color trophy to your tail.
               </li>
               <li>
-                <strong className="text-slate-900 dark:text-white">4. Skin Skills, Flags & 8-Player Public Rooms:</strong> Pick your country flag, join open 8-player public rooms automatically, and trigger your skin&apos;s unique power with <strong className="text-slate-900 dark:text-white">E</strong>, <strong className="text-slate-900 dark:text-white">Double-Tap</strong>, or the Skill button.
+                <strong className="text-slate-900 dark:text-white">4. Multi-Device Controls, Chat & Voice:</strong> Steer with touch joystick, mouse, WASD/Arrows, or a connected gamepad. In multiplayer rooms, open Room Chat & Voice anytime to message or talk live.
               </li>
             </ul>
             <button
               type="button"
               onClick={() => setOpenModal('none')}
-              className="mt-5 w-full shrink-0 rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+              className="mt-5 h-11 w-full shrink-0 rounded-xl bg-blue-600 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
             >
               Got It
             </button>

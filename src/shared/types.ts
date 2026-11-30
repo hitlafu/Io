@@ -67,10 +67,39 @@ export interface SkinDefinition {
   powerDuration: number;
 }
 
+export type PlanetBiomeStyle =
+  | 'ocean'
+  | 'desert'
+  | 'ice'
+  | 'saturn'
+  | 'cyber'
+  | 'lava'
+  | 'forest'
+  | 'cosmos';
+
+export interface PlanetVisualConfig {
+  biome: PlanetBiomeStyle;
+  primary: string;
+  secondary: string;
+  accent: string;
+  atmosphere: string;
+  hasRings?: boolean;
+  ringColor?: string;
+  axialTilt: number;
+  radius: number;
+  hasMoon?: boolean;
+}
+
 export interface MapDefinition {
   id: MapId;
   name: string;
   subtitle: string;
+  planetName: string;
+  planetType: string;
+  planetDescription: string;
+  planetGravity: string;
+  planetTemp: string;
+  planetVisual: PlanetVisualConfig;
   defaultShape: ArenaShape;
   photoUrl?: string;
   baseBgLight: string;
@@ -231,3 +260,22 @@ export interface WorldTickPayload {
   territoryRle?: number[];
   events: GameEvent[];
 }
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderCountry?: string;
+  senderSkinId: string;
+  text: string;
+  createdAt: number;
+  system?: boolean;
+}
+
+export interface VoicePeerState {
+  playerId: string;
+  name: string;
+  skinId: string;
+  muted: boolean;
+}
+

@@ -1,6 +1,6 @@
 {
   "name": "ChromaLoop",
   "description": "Real-time multiplayer territory capture arena. Draw loops, cut enemy trails, and claim the board across desktop and mobile.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

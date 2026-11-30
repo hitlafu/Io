@@ -10,12 +10,14 @@ import { getMapById, MAPS } from './src/shared/maps.js';
 import { SKINS } from './src/shared/skins.js';
 import {
   ArenaShape,
+  ChatMessage,
   LeaderboardEntry,
   LobbyPlayer,
   MapId,
   MAX_ROOM_PLAYERS,
   RoomInfo,
   RoomSettings,
+  VoicePeerState,
 } from './src/shared/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -23,6 +25,12 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const LEADERBOARD_FILE = path.join(DATA_DIR, 'leaderboard.json');
+
+const MAX_TOTAL_ROOMS = 250;
+const MAX_WS_PER_IP = 16;
+const MAX_CHAT_HISTORY = 40;
+const MAX_CHAT_LEN = 160;
+const MAX_SIGNAL_BYTES = 16384;
 
 function ensureDataDir() {
   try {
@@ -61,12 +69,16 @@ let memoryLeaderboard: LeaderboardEntry[] = readLeaderboard();
 
 interface ClientConn {
   id: string;
+  ip: string;
   ws: WebSocket;
   roomCode: string | null;
   name: string;
   countryCode: string;
   skinId: string;
   lastSeenMs: number;
+  msgWindowStartMs: number;
+  msgCountInWindow: number;
+  chatTimestamps: number[];
 }
 
 interface GameRoom {
@@ -80,10 +92,39 @@ interface GameRoom {
   lastTickMs: number;
   createdAtMs: number;
   persistentPublic?: boolean;
+  chatHistory: ChatMessage[];
+  voicePeers: Map<string, boolean>; // playerId -> muted
 }
 
 const rooms = new Map<string, GameRoom>();
 const clients = new Map<string, ClientConn>();
+const ipWsCounts = new Map<string, number>();
+const rateBuckets = new Map<string, number[]>();
+
+function getClientIp(req: http.IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length > 0) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return (req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
+  const now = Date.now();
+  const list = rateBuckets.get(key) || [];
+  const filtered = list.filter((ts) => now - ts < windowMs);
+  if (filtered.length >= maxRequests) {
+    rateBuckets.set(key, filtered);
+    return false;
+  }
+  filtered.push(now);
+  rateBuckets.set(key, filtered);
+  return true;
+}
+
+function stripControlChars(val: string): string {
+  return val.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E]/g, '');
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -97,10 +138,21 @@ function generateRoomCode(): string {
   return code;
 }
 
+function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.toUpperCase().trim();
+  return /^[A-Z0-9]{4,8}$/.test(cleaned) ? cleaned : null;
+}
+
 function sanitizeName(name: unknown): string {
   if (typeof name !== 'string') return 'Player';
-  const trimmed = name.trim().slice(0, 16);
+  const trimmed = stripControlChars(name).trim().slice(0, 16);
   return trimmed || 'Player';
+}
+
+function sanitizeChatText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  return stripControlChars(text).replace(/\s+/g, ' ').trim().slice(0, MAX_CHAT_LEN);
 }
 
 function sanitizeCountryCode(code: unknown): string {
@@ -135,6 +187,35 @@ function sanitizeShape(shape: unknown): ArenaShape {
   return 'circle';
 }
 
+function sanitizeVoiceSignal(raw: unknown): {
+  type: 'offer' | 'answer' | 'candidate';
+  sdp?: string;
+  candidate?: Record<string, unknown>;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const serializedLen = JSON.stringify(raw).length;
+  if (serializedLen > MAX_SIGNAL_BYTES) return null;
+  const obj = raw as Record<string, unknown>;
+
+  if ((obj.type === 'offer' || obj.type === 'answer') && typeof obj.sdp === 'string') {
+    if (obj.sdp.length > 12288) return null;
+    return { type: obj.type, sdp: obj.sdp };
+  }
+  if (obj.type === 'candidate' && obj.candidate && typeof obj.candidate === 'object') {
+    const cand = obj.candidate as Record<string, unknown>;
+    if (typeof cand.candidate !== 'string' || cand.candidate.length > 1024) return null;
+    return {
+      type: 'candidate',
+      candidate: {
+        candidate: cand.candidate,
+        sdpMid: typeof cand.sdpMid === 'string' ? cand.sdpMid.slice(0, 64) : undefined,
+        sdpMLineIndex: typeof cand.sdpMLineIndex === 'number' ? cand.sdpMLineIndex : undefined,
+      },
+    };
+  }
+  return null;
+}
+
 function sendJson(ws: WebSocket, payload: unknown) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
@@ -163,6 +244,21 @@ function getRoomInfo(room: GameRoom): RoomInfo {
     settings: room.settings,
     players,
   };
+}
+
+function getRoomVoicePeers(room: GameRoom): VoicePeerState[] {
+  const peers: VoicePeerState[] = [];
+  for (const [playerId, muted] of room.voicePeers.entries()) {
+    const c = room.clients.get(playerId);
+    if (!c) continue;
+    peers.push({
+      playerId,
+      name: c.name,
+      skinId: c.skinId,
+      muted,
+    });
+  }
+  return peers;
 }
 
 function broadcastRoom(room: GameRoom, payload: unknown) {
@@ -198,7 +294,8 @@ function startRoomMatch(room: GameRoom) {
     room.engine.addPlayer(c.id, c.name, c.skinId, false, c.countryCode);
   }
 
-  if (room.settings.botCount > 0) {
+  // Private rooms never spawn AI bots — strictly real players only
+  if (room.settings.isPublic && room.settings.botCount > 0) {
     room.engine.addBots(room.settings.botCount);
   }
 
@@ -207,6 +304,8 @@ function startRoomMatch(room: GameRoom) {
     type: 'match_started',
     room: getRoomInfo(room),
     world: initialPayload,
+    chatHistory: room.chatHistory,
+    voicePeers: getRoomVoicePeers(room),
   });
 
   room.lastTickMs = Date.now();
@@ -243,6 +342,7 @@ function leaveCurrentRoom(client: ClientConn) {
   client.roomCode = null;
   if (!room) return;
 
+  const wasInVoice = room.voicePeers.delete(client.id);
   room.clients.delete(client.id);
   if (room.engine) {
     room.engine.removePlayer(client.id);
@@ -254,6 +354,8 @@ function leaveCurrentRoom(client: ClientConn) {
       room.status = 'lobby';
       room.engine = null;
       room.hostId = '';
+      room.voicePeers.clear();
+      room.chatHistory = [];
     } else {
       rooms.delete(room.code);
     }
@@ -271,6 +373,12 @@ function leaveCurrentRoom(client: ClientConn) {
     type: 'room_updated',
     room: getRoomInfo(room),
   });
+  if (wasInVoice) {
+    broadcastRoom(room, {
+      type: 'voice_peers',
+      peers: getRoomVoicePeers(room),
+    });
+  }
 }
 
 function createRoomObject(
@@ -280,6 +388,13 @@ function createRoomObject(
 ): GameRoom {
   const mapId = sanitizeMapId(settings?.mapId || 'ocean');
   const mapDef = getMapById(mapId);
+  const isPublic = Boolean(settings?.isPublic);
+  const resolvedBots = isPublic
+    ? typeof settings?.botCount === 'number' && Number.isFinite(settings.botCount)
+      ? Math.max(0, Math.min(8, Math.round(settings.botCount)))
+      : 3
+    : 0;
+
   return {
     code,
     status: 'lobby',
@@ -289,8 +404,8 @@ function createRoomObject(
       arenaSize: settings?.arenaSize || 'standard',
       speedMode: settings?.speedMode || 'normal',
       matchMode: settings?.matchMode || 'endless',
-      botCount: typeof settings?.botCount === 'number' ? settings.botCount : 5,
-      isPublic: Boolean(settings?.isPublic),
+      botCount: resolvedBots,
+      isPublic,
     },
     clients: new Map(),
     hostId,
@@ -298,12 +413,25 @@ function createRoomObject(
     interval: null,
     lastTickMs: Date.now(),
     createdAtMs: Date.now(),
+    chatHistory: [],
+    voicePeers: new Map(),
   };
 }
 
 async function bootstrap() {
   const app = express();
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '16kb' }));
+
+  // Baseline HTTP security headers (iframe-compatible for preview & deployed web)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeRooms: rooms.size, connectedPlayers: clients.size });
@@ -316,7 +444,7 @@ async function bootstrap() {
     arenaSize: 'standard',
     speedMode: 'normal',
     matchMode: 'endless',
-    botCount: 5,
+    botCount: 3,
     isPublic: true,
   });
   defaultPublic.persistentPublic = true;
@@ -330,19 +458,33 @@ async function bootstrap() {
         publicRooms.push(getRoomInfo(room));
       }
     }
-    // Sort populated rooms with open space first
     publicRooms.sort((a, b) => b.players.length - a.players.length);
     res.json({ rooms: publicRooms });
   });
 
   app.post('/api/rooms', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`http_room_${ip}`, 12, 60_000)) {
+      res.status(429).json({ error: 'Too many rooms created. Please wait a minute.' });
+      return;
+    }
+    if (rooms.size >= MAX_TOTAL_ROOMS) {
+      res.status(503).json({ error: 'Server room capacity reached. Try joining an open room.' });
+      return;
+    }
+
     const body = req.body || {};
+    const isPublic = Boolean(body.isPublic);
     const code = generateRoomCode();
     const room = createRoomObject(code, '', {
       mapId: sanitizeMapId(body.mapId),
       arenaShape: body.arenaShape ? sanitizeShape(body.arenaShape) : undefined,
-      isPublic: Boolean(body.isPublic),
-      botCount: typeof body.botCount === 'number' ? Math.max(0, Math.min(10, body.botCount)) : 5,
+      isPublic,
+      botCount: isPublic
+        ? typeof body.botCount === 'number' && Number.isFinite(body.botCount)
+          ? Math.max(0, Math.min(8, Math.round(body.botCount)))
+          : 3
+        : 0,
     });
     rooms.set(code, room);
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
@@ -352,7 +494,11 @@ async function bootstrap() {
   });
 
   app.get('/api/rooms/:code', (req, res) => {
-    const code = String(req.params.code || '').toUpperCase().trim();
+    const code = sanitizeRoomCode(req.params.code);
+    if (!code) {
+      res.status(400).json({ error: 'Invalid room code' });
+      return;
+    }
     const room = rooms.get(code);
     if (!room) {
       res.status(404).json({ error: 'Room not found' });
@@ -372,12 +518,25 @@ async function bootstrap() {
   });
 
   app.post('/api/leaderboard', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`http_lb_${ip}`, 12, 60_000)) {
+      res.status(429).json({ error: 'Rate limit exceeded for leaderboard submissions' });
+      return;
+    }
+
     const body = req.body || {};
     const score = Number(body.score);
     const territoryPct = Number(body.territoryPct);
     const kills = Number(body.kills);
 
-    if (!Number.isFinite(score) || !Number.isFinite(territoryPct) || score < 0) {
+    if (
+      !Number.isFinite(score) ||
+      !Number.isFinite(territoryPct) ||
+      score <= 0 ||
+      score > 500_000 ||
+      territoryPct < 0 ||
+      territoryPct > 100
+    ) {
       res.status(400).json({ error: 'Invalid score payload' });
       return;
     }
@@ -387,9 +546,9 @@ async function bootstrap() {
       name: sanitizeName(body.name),
       countryCode: sanitizeCountryCode(body.countryCode),
       skinId: sanitizeSkinId(body.skinId),
-      score: Math.min(9999999, Math.round(score)),
-      territoryPct: Math.min(100, Math.max(0, Math.round(territoryPct * 100) / 100)),
-      kills: Math.max(0, Math.round(Number.isFinite(kills) ? kills : 0)),
+      score: Math.round(score),
+      territoryPct: Math.round(territoryPct * 100) / 100,
+      kills: Math.min(500, Math.max(0, Math.round(Number.isFinite(kills) ? kills : 0))),
       mode: body.mode === 'multiplayer' ? 'multiplayer' : 'solo',
       won: Boolean(body.won),
       createdAt: new Date().toISOString(),
@@ -404,11 +563,15 @@ async function bootstrap() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 32 * 1024,
+  });
 
   let connSeq = 1;
 
-  // Periodic cleanup for unjoined API-created rooms older than 10 min
+  // Periodic cleanup for idle rooms, stale sockets, and expired rate buckets
   setInterval(() => {
     const now = Date.now();
     for (const [code, room] of rooms.entries()) {
@@ -417,46 +580,96 @@ async function bootstrap() {
         rooms.delete(code);
       }
     }
-  }, 60 * 1000);
+    for (const c of clients.values()) {
+      if (now - c.lastSeenMs > 95_000) {
+        c.ws.terminate();
+      }
+    }
+    for (const [key, list] of rateBuckets.entries()) {
+      const fresh = list.filter((ts) => now - ts < 60_000);
+      if (fresh.length === 0) rateBuckets.delete(key);
+      else rateBuckets.set(key, fresh);
+    }
+  }, 45 * 1000);
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    const ip = getClientIp(req);
+    const activeFromIp = ipWsCounts.get(ip) || 0;
+    if (activeFromIp >= MAX_WS_PER_IP) {
+      ws.close(1008, 'Too many active connections');
+      return;
+    }
+    ipWsCounts.set(ip, activeFromIp + 1);
+
     const clientId = `p_${connSeq++}_${Math.random().toString(36).slice(2, 6)}`;
     const client: ClientConn = {
       id: clientId,
+      ip,
       ws,
       roomCode: null,
       name: 'Player',
       countryCode: 'GLOBAL',
       skinId: SKINS[0].id,
       lastSeenMs: Date.now(),
+      msgWindowStartMs: Date.now(),
+      msgCountInWindow: 0,
+      chatTimestamps: [],
     };
     clients.set(clientId, client);
 
     sendJson(ws, { type: 'connected', playerId: clientId });
 
     ws.on('message', (raw) => {
-      client.lastSeenMs = Date.now();
+      const now = Date.now();
+      client.lastSeenMs = now;
+
+      // Per-socket message flood guard (80 packets/sec ceiling)
+      if (now - client.msgWindowStartMs >= 1000) {
+        client.msgWindowStartMs = now;
+        client.msgCountInWindow = 0;
+      }
+      client.msgCountInWindow++;
+      if (client.msgCountInWindow > 80) {
+        return;
+      }
+
       try {
         const msg = JSON.parse(raw.toString());
         if (!msg || typeof msg.type !== 'string') return;
 
         switch (msg.type) {
           case 'ping': {
-            sendJson(ws, { type: 'pong', ts: msg.ts });
+            const ts = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : now;
+            sendJson(ws, { type: 'pong', ts });
             break;
           }
 
           case 'create_room': {
+            if (!checkRateLimit(`ws_create_${client.ip}`, 10, 60_000)) {
+              sendJson(ws, { type: 'room_error', message: 'Please wait a moment before creating another room.' });
+              return;
+            }
+            if (rooms.size >= MAX_TOTAL_ROOMS) {
+              sendJson(ws, { type: 'room_error', message: 'Server room limit reached.' });
+              return;
+            }
+
             leaveCurrentRoom(client);
             client.name = sanitizeName(msg.name);
             client.countryCode = sanitizeCountryCode(msg.countryCode);
             client.skinId = sanitizeSkinId(msg.skinId);
 
+            const isPublic = Boolean(msg.isPublic);
             const code = generateRoomCode();
             const room = createRoomObject(code, client.id, {
               mapId: sanitizeMapId(msg.mapId),
               arenaShape: msg.arenaShape ? sanitizeShape(msg.arenaShape) : undefined,
-              isPublic: Boolean(msg.isPublic),
+              isPublic,
+              botCount: isPublic
+                ? typeof msg.botCount === 'number' && Number.isFinite(msg.botCount)
+                  ? msg.botCount
+                  : 3
+                : 0,
             });
             room.clients.set(client.id, client);
             rooms.set(code, room);
@@ -466,6 +679,8 @@ async function bootstrap() {
               type: 'room_joined',
               playerId: client.id,
               room: getRoomInfo(room),
+              chatHistory: room.chatHistory,
+              voicePeers: getRoomVoicePeers(room),
             });
             break;
           }
@@ -476,7 +691,6 @@ async function bootstrap() {
             client.countryCode = sanitizeCountryCode(msg.countryCode);
             client.skinId = sanitizeSkinId(msg.skinId);
 
-            // Find an open public room with space (< 8 players), preferring populated rooms first
             const openPublic = Array.from(rooms.values())
               .filter(
                 (r) =>
@@ -489,12 +703,16 @@ async function bootstrap() {
             let targetRoom: GameRoom | null = openPublic[0] || null;
 
             if (!targetRoom) {
+              if (rooms.size >= MAX_TOTAL_ROOMS) {
+                sendJson(ws, { type: 'room_error', message: 'Server room limit reached.' });
+                return;
+              }
               const code = generateRoomCode();
               targetRoom = createRoomObject(code, client.id, {
                 mapId: sanitizeMapId(msg.mapId),
                 arenaShape: msg.arenaShape ? sanitizeShape(msg.arenaShape) : 'circle',
                 isPublic: true,
-                botCount: 5,
+                botCount: 3,
               });
               rooms.set(code, targetRoom);
               targetRoom.clients.set(client.id, client);
@@ -519,6 +737,8 @@ async function bootstrap() {
                   type: 'match_started',
                   room: getRoomInfo(targetRoom),
                   world: targetRoom.engine.getFullStatePayload(),
+                  chatHistory: targetRoom.chatHistory,
+                  voicePeers: getRoomVoicePeers(targetRoom),
                 });
                 broadcastRoom(targetRoom, {
                   type: 'room_updated',
@@ -532,7 +752,11 @@ async function bootstrap() {
           }
 
           case 'join_room': {
-            const code = String(msg.code || '').toUpperCase().trim();
+            const code = sanitizeRoomCode(msg.code);
+            if (!code) {
+              sendJson(ws, { type: 'room_error', message: 'Enter a valid 6-character room code.' });
+              return;
+            }
             const room = rooms.get(code);
             if (!room) {
               sendJson(ws, { type: 'room_error', message: `Room "${code}" not found.` });
@@ -568,6 +792,8 @@ async function bootstrap() {
                 type: 'match_started',
                 room: getRoomInfo(room),
                 world: room.engine.getFullStatePayload(),
+                chatHistory: room.chatHistory,
+                voicePeers: getRoomVoicePeers(room),
               });
               broadcastRoom(room, {
                 type: 'room_updated',
@@ -581,6 +807,8 @@ async function bootstrap() {
                 type: 'room_joined',
                 playerId: client.id,
                 room: getRoomInfo(room),
+                chatHistory: room.chatHistory,
+                voicePeers: getRoomVoicePeers(room),
               });
               broadcastRoom(room, {
                 type: 'room_updated',
@@ -591,6 +819,10 @@ async function bootstrap() {
           }
 
           case 'update_player': {
+            if (client.roomCode) {
+              const room = rooms.get(client.roomCode);
+              if (room && room.status === 'playing') return;
+            }
             client.name = sanitizeName(msg.name);
             client.countryCode = sanitizeCountryCode(msg.countryCode);
             client.skinId = sanitizeSkinId(msg.skinId);
@@ -601,6 +833,12 @@ async function bootstrap() {
                   type: 'room_updated',
                   room: getRoomInfo(room),
                 });
+                if (room.voicePeers.has(client.id)) {
+                  broadcastRoom(room, {
+                    type: 'voice_peers',
+                    peers: getRoomVoicePeers(room),
+                  });
+                }
               }
             }
             break;
@@ -627,16 +865,108 @@ async function bootstrap() {
             if (s.matchMode === 'endless' || s.matchMode === 'timed') {
               room.settings.matchMode = s.matchMode;
             }
-            if (typeof s.botCount === 'number' && Number.isFinite(s.botCount)) {
-              room.settings.botCount = Math.max(0, Math.min(10, Math.round(s.botCount)));
-            }
-            if (typeof s.isPublic === 'boolean') {
+            if (!room.persistentPublic && typeof s.isPublic === 'boolean') {
               room.settings.isPublic = s.isPublic;
+            }
+            if (!room.settings.isPublic) {
+              room.settings.botCount = 0;
+            } else if (typeof s.botCount === 'number' && Number.isFinite(s.botCount)) {
+              room.settings.botCount = Math.max(0, Math.min(8, Math.round(s.botCount)));
             }
 
             broadcastRoom(room, {
               type: 'room_updated',
               room: getRoomInfo(room),
+            });
+            break;
+          }
+
+          case 'chat_message': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room) return;
+
+            // Max 5 chat messages per 4 seconds
+            client.chatTimestamps = client.chatTimestamps.filter((t) => now - t < 4000);
+            if (client.chatTimestamps.length >= 5) return;
+
+            const text = sanitizeChatText(msg.text);
+            if (!text) return;
+
+            client.chatTimestamps.push(now);
+            const chatMsg: ChatMessage = {
+              id: `msg_${now}_${Math.random().toString(36).slice(2, 7)}`,
+              senderId: client.id,
+              senderName: client.name,
+              senderCountry: client.countryCode,
+              senderSkinId: client.skinId,
+              text,
+              createdAt: now,
+            };
+            room.chatHistory.push(chatMsg);
+            if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+              room.chatHistory.shift();
+            }
+
+            broadcastRoom(room, {
+              type: 'chat_message',
+              message: chatMsg,
+            });
+            break;
+          }
+
+          case 'voice_join': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room) return;
+            room.voicePeers.set(client.id, Boolean(msg.muted));
+            broadcastRoom(room, {
+              type: 'voice_peers',
+              peers: getRoomVoicePeers(room),
+            });
+            break;
+          }
+
+          case 'voice_leave': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room) return;
+            if (room.voicePeers.delete(client.id)) {
+              broadcastRoom(room, {
+                type: 'voice_peers',
+                peers: getRoomVoicePeers(room),
+              });
+            }
+            break;
+          }
+
+          case 'voice_mute': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !room.voicePeers.has(client.id)) return;
+            room.voicePeers.set(client.id, Boolean(msg.muted));
+            broadcastRoom(room, {
+              type: 'voice_peers',
+              peers: getRoomVoicePeers(room),
+            });
+            break;
+          }
+
+          case 'voice_signal': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !room.voicePeers.has(client.id)) return;
+            if (typeof msg.toId !== 'string') return;
+            const target = room.clients.get(msg.toId);
+            if (!target || target.id === client.id || !room.voicePeers.has(target.id)) return;
+
+            const safeSignal = sanitizeVoiceSignal(msg.signal);
+            if (!safeSignal) return;
+
+            sendJson(target.ws, {
+              type: 'voice_signal',
+              fromId: client.id,
+              signal: safeSignal,
             });
             break;
           }
@@ -667,8 +997,13 @@ async function bootstrap() {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
             if (!room || !room.engine || room.status !== 'playing') return;
-            const angleArg =
-              msg.angle === null || msg.angle === undefined ? null : Number(msg.angle);
+            let angleArg: number | null = null;
+            if (msg.angle !== null && msg.angle !== undefined) {
+              const parsed = Number(msg.angle);
+              if (Number.isFinite(parsed)) {
+                angleArg = parsed;
+              }
+            }
             room.engine.setPlayerInput(
               client.id,
               angleArg,
@@ -699,6 +1034,9 @@ async function bootstrap() {
     ws.on('close', () => {
       leaveCurrentRoom(client);
       clients.delete(client.id);
+      const count = ipWsCounts.get(client.ip) || 1;
+      if (count <= 1) ipWsCounts.delete(client.ip);
+      else ipWsCounts.set(client.ip, count - 1);
     });
   });
 

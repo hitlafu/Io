@@ -121,6 +121,101 @@ export interface GameSettings {
   joystickSide: 'dynamic' | 'left' | 'right';
 }
 
+export type RoomKind = 'public' | 'private' | 'wager';
+export type WagerWinRule = 'timed_highest' | 'target_pct' | 'last_standing';
+export type PayoutSplit = 'winner_all' | 'top_two' | 'host_cut_10';
+export type SeatPaymentStatus = 'free' | 'unpaid' | 'pending_review' | 'paid' | 'rejected';
+
+export interface WagerSettings {
+  enabled: boolean;
+  entryFeeKes: number;
+  mpesaSendNumber: string;
+  mpesaRecipientName: string;
+  winRule: WagerWinRule;
+  targetPct: number;
+  payoutSplit: PayoutSplit;
+  bettingOpen: boolean;
+  adminPlays: boolean;
+  bonusPotKes: number;
+}
+
+export interface MpesaClaim {
+  id: string;
+  playerId: string;
+  playerName: string;
+  phoneNumber: string;
+  txCode: string;
+  amountKes: number;
+  method: 'send_money' | 'stk_push';
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+}
+
+export interface SideBet {
+  id: string;
+  bettorId: string;
+  bettorName: string;
+  targetPlayerId: string;
+  targetPlayerName: string;
+  amountKes: number;
+  phoneNumber: string;
+  txCode: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: number;
+}
+
+export interface SideBetWinRecord {
+  bettorName: string;
+  targetPlayerName: string;
+  stakedKes: number;
+  wonKes: number;
+}
+
+export interface PayoutSummary {
+  totalPotKes: number;
+  sideBetPotKes: number;
+  winnerId: string;
+  winnerName: string;
+  winnerSkinId: string;
+  winnerCountryCode?: string;
+  winnerPayoutKes: number;
+  runnerUpName?: string;
+  runnerUpPayoutKes?: number;
+  hostFeeKes: number;
+  sideBetWinners: SideBetWinRecord[];
+  settledByAdmin?: boolean;
+}
+
+export interface WagerLedgerState {
+  totalPotKes: number;
+  sideBetPotKes: number;
+  darajaConfigured: boolean;
+  claims: MpesaClaim[];
+  sideBets: SideBet[];
+  payoutSummary?: PayoutSummary;
+}
+
+export type AdminActionType =
+  | 'toggle_pause'
+  | 'set_speed'
+  | 'drop_blasts'
+  | 'drop_pickups'
+  | 'adjust_time'
+  | 'toggle_betting'
+  | 'freeze_player'
+  | 'shield_player'
+  | 'eliminate_player'
+  | 'respawn_player'
+  | 'kick_player'
+  | 'settle_match';
+
+export interface AdminCommandPayload {
+  action: AdminActionType;
+  targetPlayerId?: string;
+  speedMode?: SpeedMode;
+  deltaSeconds?: number;
+}
+
 export interface RoomSettings {
   mapId: MapId;
   arenaShape: ArenaShape;
@@ -129,6 +224,8 @@ export interface RoomSettings {
   matchMode: MatchMode;
   botCount: number;
   isPublic: boolean;
+  roomKind: RoomKind;
+  wager: WagerSettings;
 }
 
 export const MAX_ROOM_PLAYERS = 8;
@@ -140,8 +237,12 @@ export interface LobbyPlayer {
   countryCode?: string;
   skinId: string;
   isHost: boolean;
+  isAdmin: boolean;
   isBot: boolean;
   ready: boolean;
+  seatStatus: SeatPaymentStatus;
+  paidAmountKes: number;
+  role: 'fighter' | 'spectator';
 }
 
 export interface RoomInfo {
@@ -150,6 +251,8 @@ export interface RoomInfo {
   maxPlayers: number;
   settings: RoomSettings;
   players: LobbyPlayer[];
+  wagerState: WagerLedgerState;
+  pausedByAdmin: boolean;
 }
 
 export interface BlastZoneSnapshot {
@@ -229,6 +332,8 @@ export interface MatchSummary {
   winnerCountryCode?: string;
   mapId?: MapId;
   roomCode?: string;
+  payoutSummary?: PayoutSummary;
+  entryFeeKes?: number;
 }
 
 export interface LeaderboardEntry {
@@ -259,6 +364,9 @@ export interface WorldTickPayload {
   territoryDeltas?: number[];
   territoryRle?: number[];
   events: GameEvent[];
+  pausedByAdmin?: boolean;
+  speedMode?: SpeedMode;
+  adminNotice?: string;
 }
 
 export interface ChatMessage {
@@ -278,4 +386,5 @@ export interface VoicePeerState {
   skinId: string;
   muted: boolean;
 }
+
 

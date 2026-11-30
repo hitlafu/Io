@@ -241,6 +241,112 @@ export class TerritoryEngine {
     return this.timeLeft;
   }
 
+  public getSpeedMode(): SpeedMode {
+    return this.config.speedMode;
+  }
+
+  public setDynamicSpeedMode(mode: SpeedMode) {
+    this.config.speedMode = mode;
+  }
+
+  public adjustTimeLeft(deltaSeconds: number) {
+    if (this.timeLeft < 0) {
+      this.timeLeft = Math.max(10, Math.abs(deltaSeconds));
+      this.config.matchMode = 'timed';
+      return;
+    }
+    this.timeLeft = Math.max(5, this.timeLeft + deltaSeconds);
+  }
+
+  public setTimeLeftExact(seconds: number) {
+    this.timeLeft = Math.max(5, seconds);
+    this.config.matchMode = 'timed';
+  }
+
+  public spawnBlastZoneWave(count = 4) {
+    for (let i = 0; i < count; i++) {
+      const pos = this.findSafePlayablePoint(8);
+      this.blastZones.push({
+        id: `bz_adm_${this.tickCount}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        x: pos.wx,
+        y: pos.wy,
+        radius: 46,
+        active: true,
+        respawnTimer: 0,
+      });
+    }
+    if (this.blastZones.length > 12) {
+      this.blastZones = this.blastZones.slice(-12);
+    }
+  }
+
+  public spawnPickupWave(count = 4) {
+    for (let i = 0; i < count; i++) {
+      const pos = this.findSafePlayablePoint(7);
+      this.pickups.push({
+        id: `pk_adm_${this.tickCount}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+        kind: i % 2 === 0 ? 'overdrive' : 'shield',
+        x: pos.wx,
+        y: pos.wy,
+        active: true,
+        respawnTimer: 0,
+      });
+    }
+    if (this.pickups.length > 12) {
+      this.pickups = this.pickups.slice(-12);
+    }
+  }
+
+  public adminFreezePlayer(id: string, seconds = 3.5): boolean {
+    const p = this.players.get(id);
+    if (!p || !p.alive) return false;
+    p.slowedTimer = Math.max(p.slowedTimer, seconds);
+    return true;
+  }
+
+  public adminGiftShield(id: string, seconds = 6): boolean {
+    const p = this.players.get(id);
+    if (!p || !p.alive) return false;
+    p.shieldTimer = Math.max(p.shieldTimer, seconds);
+    return true;
+  }
+
+  public adminEliminatePlayer(id: string, reason = 'Removed by Room Admin'): boolean {
+    const p = this.players.get(id);
+    if (!p || !p.alive) return false;
+    this.eliminatePlayer(p, null, reason);
+    return true;
+  }
+
+  public getPausedPayload(adminNotice?: string): WorldTickPayload {
+    const deltas = this.pendingDeltas;
+    const events = this.pendingEvents;
+    this.pendingDeltas = [];
+    this.pendingEvents = [];
+    return {
+      tick: this.tickCount,
+      mapId: this.mapId,
+      arenaShape: this.arenaShape,
+      shapeSeed: this.shapeSeed,
+      gridW: this.gridW,
+      gridH: this.gridH,
+      cellSize: this.cellSize,
+      timeLeft: this.timeLeft,
+      players: this.getSnapshots(),
+      blastZones: this.blastZones
+        .filter((bz) => bz.active)
+        .map((bz) => ({ id: bz.id, x: bz.x, y: bz.y, radius: bz.radius })),
+      pickups: this.pickups
+        .filter((pk) => pk.active)
+        .map((pk) => ({ id: pk.id, kind: pk.kind, x: pk.x, y: pk.y })),
+      territoryDeltas: deltas.length > 0 ? deltas : undefined,
+      events,
+      pausedByAdmin: true,
+      speedMode: this.config.speedMode,
+      adminNotice,
+    };
+  }
+
   private isCellPlayable(gx: number, gy: number): boolean {
     if (gx < 1 || gx >= this.gridW - 1 || gy < 1 || gy >= this.gridH - 1) return false;
     return this.territory[gy * this.gridW + gx] !== VOID_CELL;
@@ -858,6 +964,8 @@ export class TerritoryEngine {
         .map((pk) => ({ id: pk.id, kind: pk.kind, x: pk.x, y: pk.y })),
       territoryDeltas: deltas.length > 0 ? deltas : undefined,
       events,
+      pausedByAdmin: false,
+      speedMode: this.config.speedMode,
     };
   }
 

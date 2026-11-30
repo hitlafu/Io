@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { COUNTRIES } from './src/shared/countries.js';
@@ -9,15 +10,25 @@ import { TerritoryEngine } from './src/shared/engine.js';
 import { getMapById, MAPS } from './src/shared/maps.js';
 import { SKINS } from './src/shared/skins.js';
 import {
+  AdminActionType,
   ArenaShape,
   ChatMessage,
   LeaderboardEntry,
   LobbyPlayer,
   MapId,
   MAX_ROOM_PLAYERS,
+  MpesaClaim,
+  PayoutSplit,
+  PayoutSummary,
+  PlayerSnapshot,
   RoomInfo,
+  RoomKind,
   RoomSettings,
+  SeatPaymentStatus,
+  SideBet,
   VoicePeerState,
+  WagerSettings,
+  WagerWinRule,
 } from './src/shared/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -79,6 +90,20 @@ interface ClientConn {
   msgWindowStartMs: number;
   msgCountInWindow: number;
   chatTimestamps: number[];
+  seatStatus: SeatPaymentStatus;
+  paidAmountKes: number;
+  mpesaPhone?: string;
+}
+
+interface PendingStkCheckout {
+  roomCode: string;
+  playerId: string;
+  amountKes: number;
+  phoneNumber: string;
+  purpose: 'seat' | 'side_bet';
+  targetPlayerId?: string;
+  targetPlayerName?: string;
+  createdAt: number;
 }
 
 interface GameRoom {
@@ -87,6 +112,10 @@ interface GameRoom {
   settings: RoomSettings;
   clients: Map<string, ClientConn>;
   hostId: string;
+  adminToken: string;
+  pausedByAdmin: boolean;
+  lastPauseBroadcastMs: number;
+  startedContenderCount: number;
   engine: TerritoryEngine | null;
   interval: NodeJS.Timeout | null;
   lastTickMs: number;
@@ -94,12 +123,107 @@ interface GameRoom {
   persistentPublic?: boolean;
   chatHistory: ChatMessage[];
   voicePeers: Map<string, boolean>; // playerId -> muted
+  claims: MpesaClaim[];
+  sideBets: SideBet[];
+  usedTxCodes: Set<string>;
+  payoutSummary?: PayoutSummary;
 }
 
 const rooms = new Map<string, GameRoom>();
 const clients = new Map<string, ClientConn>();
 const ipWsCounts = new Map<string, number>();
 const rateBuckets = new Map<string, number[]>();
+const pendingStkCheckouts = new Map<string, PendingStkCheckout>();
+
+function isDarajaConfigured(): boolean {
+  return Boolean(
+    process.env.MPESA_CONSUMER_KEY?.trim() &&
+      process.env.MPESA_CONSUMER_SECRET?.trim() &&
+      process.env.MPESA_SHORTCODE?.trim() &&
+      process.env.MPESA_PASSKEY?.trim()
+  );
+}
+
+function getDarajaBaseUrl(): string {
+  return process.env.MPESA_ENV === 'production'
+    ? 'https://api.safaricom.co.ke'
+    : 'https://sandbox.safaricom.co.ke';
+}
+
+function formatMpesaTimestamp(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    date.getFullYear() +
+    pad(date.getMonth() + 1) +
+    pad(date.getDate()) +
+    pad(date.getHours()) +
+    pad(date.getMinutes()) +
+    pad(date.getSeconds())
+  );
+}
+
+async function initiateDarajaStkPush(params: {
+  phone254: string;
+  amountKes: number;
+  accountRef: string;
+  description: string;
+  callbackUrl: string;
+}): Promise<{ checkoutRequestId: string; customerMessage: string }> {
+  const baseUrl = getDarajaBaseUrl();
+  const key = process.env.MPESA_CONSUMER_KEY!.trim();
+  const secret = process.env.MPESA_CONSUMER_SECRET!.trim();
+  const shortcode = process.env.MPESA_SHORTCODE!.trim();
+  const passkey = process.env.MPESA_PASSKEY!.trim();
+
+  const authHeader = Buffer.from(`${key}:${secret}`).toString('base64');
+  const tokenRes = await fetch(`${baseUrl}/oauth/v1/generate?grant_type=client_credentials`, {
+    headers: { Authorization: `Basic ${authHeader}` },
+  });
+  if (!tokenRes.ok) {
+    throw new Error('Failed to authenticate with Safaricom Daraja');
+  }
+  const tokenJson = (await tokenRes.json()) as { access_token?: string };
+  if (!tokenJson.access_token) {
+    throw new Error('Missing Daraja access token');
+  }
+
+  const timestamp = formatMpesaTimestamp();
+  const password = Buffer.from(`${shortcode}${passkey}${timestamp}`).toString('base64');
+
+  const stkRes = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${tokenJson.access_token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      BusinessShortCode: shortcode,
+      Password: password,
+      Timestamp: timestamp,
+      TransactionType: 'CustomerPayBillOnline',
+      Amount: Math.max(1, Math.round(params.amountKes)),
+      PartyA: params.phone254,
+      PartyB: shortcode,
+      PhoneNumber: params.phone254,
+      CallBackURL: params.callbackUrl,
+      AccountReference: params.accountRef.slice(0, 12),
+      TransactionDesc: params.description.slice(0, 20),
+    }),
+  });
+  const stkData = (await stkRes.json()) as {
+    ResponseCode?: string;
+    CheckoutRequestID?: string;
+    CustomerMessage?: string;
+    errorMessage?: string;
+  };
+  if (!stkRes.ok || stkData.ResponseCode !== '0' || !stkData.CheckoutRequestID) {
+    throw new Error(stkData.errorMessage || 'M-Pesa STK Push request declined');
+  }
+  return {
+    checkoutRequestId: stkData.CheckoutRequestID,
+    customerMessage: stkData.CustomerMessage || 'Check your phone to enter your M-Pesa PIN.',
+  };
+}
 
 function getClientIp(req: http.IncomingMessage): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -216,25 +340,115 @@ function sanitizeVoiceSignal(raw: unknown): {
   return null;
 }
 
+function sanitizePhoneNumber(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const digits = raw.replace(/[\s\-+()]/g, '');
+  if (/^254[17]\d{8}$/.test(digits)) return digits;
+  if (/^0[17]\d{8}$/.test(digits)) return `254${digits.slice(1)}`;
+  if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
+  return null;
+}
+
+function sanitizeMpesaDisplayPhone(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return stripControlChars(raw).replace(/[^0-9+\-\s]/g, '').trim().slice(0, 18);
+}
+
+function sanitizeMpesaTxCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = stripControlChars(raw).toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
+  return /^[A-Z0-9]{8,14}$/.test(cleaned) ? cleaned : null;
+}
+
+function sanitizeKesAmount(raw: unknown, min = 10, max = 100_000): number | null {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < min || rounded > max) return null;
+  return rounded;
+}
+
+function verifyAdminToken(room: GameRoom, client: ClientConn, provided: unknown): boolean {
+  if (room.hostId !== client.id) return false;
+  if (typeof provided !== 'string' || !provided) return false;
+  const expected = Buffer.from(room.adminToken, 'utf8');
+  const actual = Buffer.from(provided, 'utf8');
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
 function sendJson(ws: WebSocket, payload: unknown) {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
 }
 
+function pushSystemChat(room: GameRoom, text: string) {
+  const sysMsg: ChatMessage = {
+    id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    senderId: 'system',
+    senderName: 'Arena Control',
+    senderSkinId: 'cobalt',
+    text: text.slice(0, MAX_CHAT_LEN),
+    createdAt: Date.now(),
+    system: true,
+  };
+  room.chatHistory.push(sysMsg);
+  if (room.chatHistory.length > MAX_CHAT_HISTORY) {
+    room.chatHistory.shift();
+  }
+  broadcastRoom(room, { type: 'chat_message', message: sysMsg });
+}
+
+function isRoomWagerRequired(room: GameRoom): boolean {
+  return (
+    (room.settings.roomKind === 'wager' || room.settings.wager.enabled) &&
+    room.settings.wager.entryFeeKes > 0
+  );
+}
+
+function computeTotalPotKes(room: GameRoom): number {
+  let seatSum = 0;
+  for (const c of room.clients.values()) {
+    if (c.seatStatus === 'paid') {
+      seatSum += c.paidAmountKes;
+    }
+  }
+  return seatSum + Math.max(0, room.settings.wager.bonusPotKes || 0);
+}
+
+function computeSideBetPotKes(room: GameRoom): number {
+  return room.sideBets
+    .filter((b) => b.status === 'approved')
+    .reduce((acc, b) => acc + b.amountKes, 0);
+}
+
 function getRoomInfo(room: GameRoom): RoomInfo {
+  const wagerRequired = isRoomWagerRequired(room);
   const players: LobbyPlayer[] = [];
   let num = 1;
   for (const c of room.clients.values()) {
+    const isAdmin = c.id === room.hostId;
+    const isSpectator =
+      (isAdmin && room.settings.wager.enabled && !room.settings.wager.adminPlays) ||
+      (wagerRequired && !isAdmin && c.seatStatus !== 'paid');
     players.push({
       id: c.id,
       numId: num++,
       name: c.name,
       countryCode: c.countryCode,
       skinId: c.skinId,
-      isHost: c.id === room.hostId,
+      isHost: isAdmin,
+      isAdmin,
       isBot: false,
-      ready: true,
+      ready: !wagerRequired || isAdmin || c.seatStatus === 'paid',
+      seatStatus: wagerRequired
+        ? isAdmin && c.seatStatus !== 'paid'
+          ? 'free'
+          : c.seatStatus
+        : 'free',
+      paidAmountKes: c.paidAmountKes,
+      role: isSpectator ? 'spectator' : 'fighter',
     });
   }
   return {
@@ -243,6 +457,15 @@ function getRoomInfo(room: GameRoom): RoomInfo {
     maxPlayers: MAX_ROOM_PLAYERS,
     settings: room.settings,
     players,
+    pausedByAdmin: room.pausedByAdmin,
+    wagerState: {
+      totalPotKes: computeTotalPotKes(room),
+      sideBetPotKes: computeSideBetPotKes(room),
+      darajaConfigured: isDarajaConfigured(),
+      claims: room.claims.slice(-30),
+      sideBets: room.sideBets.slice(-40),
+      payoutSummary: room.payoutSummary,
+    },
   };
 }
 
@@ -277,25 +500,131 @@ function stopRoomLoop(room: GameRoom) {
   }
 }
 
+function computePayoutSummary(
+  room: GameRoom,
+  sortedPlayers: PlayerSnapshot[],
+  settledByAdmin = false
+): PayoutSummary | undefined {
+  if (!room.settings.wager.enabled && room.settings.roomKind !== 'wager') {
+    return undefined;
+  }
+  const totalPotKes = computeTotalPotKes(room);
+  const sideBetPotKes = computeSideBetPotKes(room);
+  const winner = sortedPlayers[0];
+  if (!winner) return undefined;
+  const runnerUp = sortedPlayers[1];
+
+  let winnerPayoutKes = totalPotKes;
+  let runnerUpPayoutKes = 0;
+  let hostFeeKes = 0;
+
+  if (room.settings.wager.payoutSplit === 'top_two' && runnerUp) {
+    winnerPayoutKes = Math.round(totalPotKes * 0.8);
+    runnerUpPayoutKes = Math.max(0, totalPotKes - winnerPayoutKes);
+  } else if (room.settings.wager.payoutSplit === 'host_cut_10') {
+    hostFeeKes = Math.round(totalPotKes * 0.1);
+    winnerPayoutKes = Math.max(0, totalPotKes - hostFeeKes);
+  }
+
+  const approvedBets = room.sideBets.filter((b) => b.status === 'approved');
+  const winningBets = approvedBets.filter((b) => b.targetPlayerId === winner.id);
+  const winningStakeSum = winningBets.reduce((acc, b) => acc + b.amountKes, 0);
+  const sideBetWinners =
+    winningStakeSum > 0
+      ? winningBets.map((b) => ({
+          bettorName: b.bettorName,
+          targetPlayerName: b.targetPlayerName,
+          stakedKes: b.amountKes,
+          wonKes: Math.round((b.amountKes / winningStakeSum) * sideBetPotKes),
+        }))
+      : [];
+
+  return {
+    totalPotKes,
+    sideBetPotKes,
+    winnerId: winner.id,
+    winnerName: winner.name,
+    winnerSkinId: winner.skinId,
+    winnerCountryCode: winner.countryCode,
+    winnerPayoutKes,
+    runnerUpName: runnerUp?.name,
+    runnerUpPayoutKes: runnerUpPayoutKes > 0 ? runnerUpPayoutKes : undefined,
+    hostFeeKes,
+    sideBetWinners,
+    settledByAdmin,
+  };
+}
+
+function finishRoomMatch(room: GameRoom, players: PlayerSnapshot[], settledByAdmin = false) {
+  if (room.status === 'ended') return;
+  room.status = 'ended';
+  room.pausedByAdmin = false;
+  stopRoomLoop(room);
+
+  const sorted = [...players].sort((a, b) => {
+    if (room.settings.wager.enabled && room.settings.wager.winRule === 'last_standing') {
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+    }
+    return b.territoryPct - a.territoryPct || b.score - a.score;
+  });
+
+  const payoutSummary = computePayoutSummary(room, sorted, settledByAdmin);
+  room.payoutSummary = payoutSummary;
+
+  broadcastRoom(room, {
+    type: 'room_updated',
+    room: getRoomInfo(room),
+  });
+  broadcastRoom(room, {
+    type: 'match_ended',
+    winner: sorted[0] || null,
+    players: sorted,
+    payoutSummary,
+    entryFeeKes: room.settings.wager.entryFeeKes,
+  });
+}
+
 function startRoomMatch(room: GameRoom) {
   stopRoomLoop(room);
   room.status = 'playing';
+  room.pausedByAdmin = false;
+  room.payoutSummary = undefined;
+
+  const wagerRequired = isRoomWagerRequired(room);
+  const effectiveMatchMode =
+    room.settings.wager.enabled && room.settings.wager.winRule === 'timed_highest'
+      ? 'timed'
+      : room.settings.wager.enabled &&
+        (room.settings.wager.winRule === 'target_pct' || room.settings.wager.winRule === 'last_standing')
+      ? 'endless'
+      : room.settings.matchMode;
+
   room.engine = new TerritoryEngine({
     mapId: room.settings.mapId,
     arenaShape: room.settings.arenaShape,
     arenaSize: room.settings.arenaSize,
     speedMode: room.settings.speedMode,
-    matchMode: room.settings.matchMode,
+    matchMode: effectiveMatchMode,
     botDifficulty: 'competitive',
     autoRespawnBots: true,
   });
 
+  let spawnedFighters = 0;
   for (const c of room.clients.values()) {
+    const isAdmin = c.id === room.hostId;
+    if (isAdmin && room.settings.wager.enabled && !room.settings.wager.adminPlays) {
+      continue;
+    }
+    if (wagerRequired && !isAdmin && c.seatStatus !== 'paid') {
+      continue;
+    }
     room.engine.addPlayer(c.id, c.name, c.skinId, false, c.countryCode);
+    spawnedFighters++;
   }
+  room.startedContenderCount = spawnedFighters;
 
-  // Private rooms never spawn AI bots — strictly real players only
-  if (room.settings.isPublic && room.settings.botCount > 0) {
+  // Private & Wager rooms never spawn AI bots — strictly real players only
+  if (room.settings.roomKind === 'public' && room.settings.isPublic && room.settings.botCount > 0) {
     room.engine.addBots(room.settings.botCount);
   }
 
@@ -309,11 +638,23 @@ function startRoomMatch(room: GameRoom) {
   });
 
   room.lastTickMs = Date.now();
+  room.lastPauseBroadcastMs = 0;
   room.interval = setInterval(() => {
     if (!room.engine || room.status !== 'playing') return;
     const now = Date.now();
     const dt = (now - room.lastTickMs) / 1000;
     room.lastTickMs = now;
+
+    if (room.pausedByAdmin) {
+      if (now - room.lastPauseBroadcastMs >= 200) {
+        room.lastPauseBroadcastMs = now;
+        broadcastRoom(room, {
+          type: 'world_tick',
+          world: room.engine.getPausedPayload('Match paused by Room Admin'),
+        });
+      }
+      return;
+    }
 
     const tickPayload = room.engine.step(dt);
     broadcastRoom(room, {
@@ -321,17 +662,29 @@ function startRoomMatch(room: GameRoom) {
       world: tickPayload,
     });
 
-    if (room.settings.matchMode === 'timed' && tickPayload.timeLeft <= 0) {
-      room.status = 'ended';
-      stopRoomLoop(room);
-      const sorted = [...tickPayload.players].sort(
-        (a, b) => b.territoryPct - a.territoryPct || b.score - a.score
-      );
-      broadcastRoom(room, {
-        type: 'match_ended',
-        winner: sorted[0] || null,
-        players: sorted,
-      });
+    if (effectiveMatchMode === 'timed' && tickPayload.timeLeft <= 0) {
+      finishRoomMatch(room, tickPayload.players, false);
+      return;
+    }
+
+    if (room.settings.wager.enabled && room.settings.wager.winRule === 'target_pct') {
+      const target = Math.max(15, Math.min(95, room.settings.wager.targetPct || 40));
+      if (tickPayload.players.some((p) => p.territoryPct >= target)) {
+        finishRoomMatch(room, tickPayload.players, false);
+        return;
+      }
+    }
+
+    if (
+      room.settings.wager.enabled &&
+      room.settings.wager.winRule === 'last_standing' &&
+      room.startedContenderCount >= 2
+    ) {
+      const aliveCount = tickPayload.players.filter((p) => p.alive).length;
+      if (aliveCount <= 1) {
+        finishRoomMatch(room, tickPayload.players, false);
+        return;
+      }
     }
   }, 40);
 }
@@ -340,6 +693,8 @@ function leaveCurrentRoom(client: ClientConn) {
   if (!client.roomCode) return;
   const room = rooms.get(client.roomCode);
   client.roomCode = null;
+  client.seatStatus = 'free';
+  client.paidAmountKes = 0;
   if (!room) return;
 
   const wasInVoice = room.voicePeers.delete(client.id);
@@ -354,6 +709,7 @@ function leaveCurrentRoom(client: ClientConn) {
       room.status = 'lobby';
       room.engine = null;
       room.hostId = '';
+      room.pausedByAdmin = false;
       room.voicePeers.clear();
       room.chatHistory = [];
     } else {
@@ -366,6 +722,11 @@ function leaveCurrentRoom(client: ClientConn) {
     const nextHost = room.clients.values().next().value;
     if (nextHost) {
       room.hostId = nextHost.id;
+      room.adminToken = crypto.randomBytes(24).toString('hex');
+      sendJson(nextHost.ws, {
+        type: 'admin_promoted',
+        adminToken: room.adminToken,
+      });
     }
   }
 
@@ -381,6 +742,43 @@ function leaveCurrentRoom(client: ClientConn) {
   }
 }
 
+function sanitizeWagerSettings(raw?: Partial<WagerSettings>, roomKind: RoomKind = 'private'): WagerSettings {
+  const enabled = roomKind === 'wager' ? true : Boolean(raw?.enabled);
+  const entryFeeKes =
+    typeof raw?.entryFeeKes === 'number' && Number.isFinite(raw.entryFeeKes)
+      ? Math.max(0, Math.min(100_000, Math.round(raw.entryFeeKes)))
+      : roomKind === 'wager'
+      ? 100
+      : 0;
+  const winRule: WagerWinRule =
+    raw?.winRule === 'target_pct' || raw?.winRule === 'last_standing' || raw?.winRule === 'timed_highest'
+      ? raw.winRule
+      : 'timed_highest';
+  const payoutSplit: PayoutSplit =
+    raw?.payoutSplit === 'top_two' || raw?.payoutSplit === 'host_cut_10' || raw?.payoutSplit === 'winner_all'
+      ? raw.payoutSplit
+      : 'winner_all';
+
+  return {
+    enabled,
+    entryFeeKes: enabled ? Math.max(10, entryFeeKes || 100) : 0,
+    mpesaSendNumber: sanitizeMpesaDisplayPhone(raw?.mpesaSendNumber) || '0712 345 678',
+    mpesaRecipientName: sanitizeName(raw?.mpesaRecipientName || 'Room Admin'),
+    winRule,
+    targetPct:
+      typeof raw?.targetPct === 'number' && Number.isFinite(raw.targetPct)
+        ? Math.max(15, Math.min(95, Math.round(raw.targetPct)))
+        : 40,
+    payoutSplit,
+    bettingOpen: raw?.bettingOpen !== false,
+    adminPlays: raw?.adminPlays !== false,
+    bonusPotKes:
+      typeof raw?.bonusPotKes === 'number' && Number.isFinite(raw.bonusPotKes)
+        ? Math.max(0, Math.min(100_000, Math.round(raw.bonusPotKes)))
+        : 0,
+  };
+}
+
 function createRoomObject(
   code: string,
   hostId: string,
@@ -388,12 +786,19 @@ function createRoomObject(
 ): GameRoom {
   const mapId = sanitizeMapId(settings?.mapId || 'ocean');
   const mapDef = getMapById(mapId);
-  const isPublic = Boolean(settings?.isPublic);
-  const resolvedBots = isPublic
-    ? typeof settings?.botCount === 'number' && Number.isFinite(settings.botCount)
-      ? Math.max(0, Math.min(8, Math.round(settings.botCount)))
-      : 3
-    : 0;
+  const roomKind: RoomKind =
+    settings?.roomKind === 'wager' || settings?.roomKind === 'public' || settings?.roomKind === 'private'
+      ? settings.roomKind
+      : settings?.isPublic
+      ? 'public'
+      : 'private';
+  const isPublic = roomKind === 'public' ? true : roomKind === 'wager' ? Boolean(settings?.isPublic) : false;
+  const resolvedBots =
+    roomKind === 'public'
+      ? typeof settings?.botCount === 'number' && Number.isFinite(settings.botCount)
+        ? Math.max(0, Math.min(8, Math.round(settings.botCount)))
+        : 3
+      : 0;
 
   return {
     code,
@@ -403,18 +808,27 @@ function createRoomObject(
       arenaShape: settings?.arenaShape ? sanitizeShape(settings.arenaShape) : mapDef.defaultShape,
       arenaSize: settings?.arenaSize || 'standard',
       speedMode: settings?.speedMode || 'normal',
-      matchMode: settings?.matchMode || 'endless',
+      matchMode: settings?.matchMode || (roomKind === 'wager' ? 'timed' : 'endless'),
       botCount: resolvedBots,
       isPublic,
+      roomKind,
+      wager: sanitizeWagerSettings(settings?.wager, roomKind),
     },
     clients: new Map(),
     hostId,
+    adminToken: crypto.randomBytes(24).toString('hex'),
+    pausedByAdmin: false,
+    lastPauseBroadcastMs: 0,
+    startedContenderCount: 0,
     engine: null,
     interval: null,
     lastTickMs: Date.now(),
     createdAtMs: Date.now(),
     chatHistory: [],
     voicePeers: new Map(),
+    claims: [],
+    sideBets: [],
+    usedTxCodes: new Set(),
   };
 }
 
@@ -474,23 +888,109 @@ async function bootstrap() {
     }
 
     const body = req.body || {};
-    const isPublic = Boolean(body.isPublic);
+    const roomKind: RoomKind =
+      body.roomKind === 'wager' ? 'wager' : Boolean(body.isPublic) ? 'public' : 'private';
+    const isPublic = roomKind === 'public' ? true : roomKind === 'wager' ? Boolean(body.isPublic) : false;
     const code = generateRoomCode();
     const room = createRoomObject(code, '', {
       mapId: sanitizeMapId(body.mapId),
       arenaShape: body.arenaShape ? sanitizeShape(body.arenaShape) : undefined,
       isPublic,
-      botCount: isPublic
-        ? typeof body.botCount === 'number' && Number.isFinite(body.botCount)
-          ? Math.max(0, Math.min(8, Math.round(body.botCount)))
-          : 3
-        : 0,
+      roomKind,
+      wager: body.wager,
+      botCount:
+        roomKind === 'public'
+          ? typeof body.botCount === 'number' && Number.isFinite(body.botCount)
+            ? Math.max(0, Math.min(8, Math.round(body.botCount)))
+            : 3
+          : 0,
     });
     rooms.set(code, room);
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000';
     const joinUrl = `${proto}://${host}/?room=${code}`;
     res.status(201).json({ code, joinUrl, room: getRoomInfo(room) });
+  });
+
+  app.post('/api/mpesa/callback', (req, res) => {
+    const configuredSecret = process.env.MPESA_CALLBACK_SECRET?.trim();
+    if (configuredSecret) {
+      const provided = String(req.query.secret || req.headers['x-mpesa-secret'] || '');
+      const expectedBuf = Buffer.from(configuredSecret, 'utf8');
+      const providedBuf = Buffer.from(provided, 'utf8');
+      if (
+        expectedBuf.length !== providedBuf.length ||
+        !crypto.timingSafeEqual(expectedBuf, providedBuf)
+      ) {
+        res.status(403).json({ error: 'Invalid callback signature' });
+        return;
+      }
+    }
+
+    const stkCallback = req.body?.Body?.stkCallback;
+    const checkoutId = typeof stkCallback?.CheckoutRequestID === 'string' ? stkCallback.CheckoutRequestID : '';
+    const pending = pendingStkCheckouts.get(checkoutId);
+    if (!pending) {
+      res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
+      return;
+    }
+    pendingStkCheckouts.delete(checkoutId);
+
+    if (Number(stkCallback?.ResultCode) === 0) {
+      const items: Array<{ Name?: string; Value?: unknown }> =
+        stkCallback?.CallbackMetadata?.Item || [];
+      const receipt = String(
+        items.find((i) => i.Name === 'MpesaReceiptNumber')?.Value ||
+          checkoutId.slice(-10).toUpperCase()
+      )
+        .toUpperCase()
+        .slice(0, 14);
+      const room = rooms.get(pending.roomCode);
+      const payer = room?.clients.get(pending.playerId);
+      if (room && payer) {
+        room.usedTxCodes.add(receipt);
+        if (pending.purpose === 'seat') {
+          payer.seatStatus = 'paid';
+          payer.paidAmountKes += pending.amountKes;
+          payer.mpesaPhone = pending.phoneNumber;
+          room.claims.push({
+            id: `stk_${Date.now()}`,
+            playerId: payer.id,
+            playerName: payer.name,
+            phoneNumber: pending.phoneNumber,
+            txCode: receipt,
+            amountKes: pending.amountKes,
+            method: 'stk_push',
+            status: 'approved',
+            createdAt: Date.now(),
+          });
+          if (room.status === 'playing' && room.engine) {
+            room.engine.addPlayer(payer.id, payer.name, payer.skinId, false, payer.countryCode);
+          }
+          pushSystemChat(room, `${payer.name} paid KES ${pending.amountKes} via M-Pesa STK Push!`);
+        } else if (pending.purpose === 'side_bet' && pending.targetPlayerId) {
+          room.sideBets.push({
+            id: `bet_${Date.now()}`,
+            bettorId: payer.id,
+            bettorName: payer.name,
+            targetPlayerId: pending.targetPlayerId,
+            targetPlayerName: pending.targetPlayerName || 'Contender',
+            amountKes: pending.amountKes,
+            phoneNumber: pending.phoneNumber,
+            txCode: receipt,
+            status: 'approved',
+            createdAt: Date.now(),
+          });
+          pushSystemChat(
+            room,
+            `${payer.name} backed ${pending.targetPlayerName || 'Contender'} for KES ${pending.amountKes}!`
+          );
+        }
+        broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+      }
+    }
+
+    res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted' });
   });
 
   app.get('/api/rooms/:code', (req, res) => {
@@ -614,6 +1114,8 @@ async function bootstrap() {
       msgWindowStartMs: Date.now(),
       msgCountInWindow: 0,
       chatTimestamps: [],
+      seatStatus: 'free',
+      paidAmountKes: 0,
     };
     clients.set(clientId, client);
 
@@ -659,18 +1161,31 @@ async function bootstrap() {
             client.countryCode = sanitizeCountryCode(msg.countryCode);
             client.skinId = sanitizeSkinId(msg.skinId);
 
-            const isPublic = Boolean(msg.isPublic);
+            const roomKind: RoomKind =
+              msg.roomKind === 'wager'
+                ? 'wager'
+                : Boolean(msg.isPublic)
+                ? 'public'
+                : 'private';
+            const isPublic = roomKind === 'public' ? true : roomKind === 'wager' ? Boolean(msg.isPublic) : false;
             const code = generateRoomCode();
             const room = createRoomObject(code, client.id, {
               mapId: sanitizeMapId(msg.mapId),
               arenaShape: msg.arenaShape ? sanitizeShape(msg.arenaShape) : undefined,
               isPublic,
-              botCount: isPublic
-                ? typeof msg.botCount === 'number' && Number.isFinite(msg.botCount)
-                  ? msg.botCount
-                  : 3
-                : 0,
+              roomKind,
+              wager: msg.wager,
+              botCount:
+                roomKind === 'public'
+                  ? typeof msg.botCount === 'number' && Number.isFinite(msg.botCount)
+                    ? msg.botCount
+                    : 3
+                  : 0,
             });
+            if (roomKind === 'wager' && room.settings.wager.entryFeeKes > 0) {
+              client.seatStatus = 'free';
+              client.paidAmountKes = 0;
+            }
             room.clients.set(client.id, client);
             rooms.set(code, room);
             client.roomCode = code;
@@ -678,6 +1193,7 @@ async function bootstrap() {
             sendJson(ws, {
               type: 'room_joined',
               playerId: client.id,
+              adminToken: room.adminToken,
               room: getRoomInfo(room),
               chatHistory: room.chatHistory,
               voicePeers: getRoomVoicePeers(room),
@@ -694,6 +1210,7 @@ async function bootstrap() {
             const openPublic = Array.from(rooms.values())
               .filter(
                 (r) =>
+                  r.settings.roomKind === 'public' &&
                   r.settings.isPublic &&
                   r.clients.size < MAX_ROOM_PLAYERS &&
                   r.status !== 'ended'
@@ -712,15 +1229,18 @@ async function bootstrap() {
                 mapId: sanitizeMapId(msg.mapId),
                 arenaShape: msg.arenaShape ? sanitizeShape(msg.arenaShape) : 'circle',
                 isPublic: true,
+                roomKind: 'public',
                 botCount: 3,
               });
               rooms.set(code, targetRoom);
               targetRoom.clients.set(client.id, client);
               client.roomCode = code;
+              sendJson(ws, { type: 'admin_promoted', adminToken: targetRoom.adminToken });
               startRoomMatch(targetRoom);
             } else {
               if (!targetRoom.hostId || !targetRoom.clients.has(targetRoom.hostId)) {
                 targetRoom.hostId = client.id;
+                sendJson(ws, { type: 'admin_promoted', adminToken: targetRoom.adminToken });
               }
               targetRoom.clients.set(client.id, client);
               client.roomCode = targetRoom.code;
@@ -775,21 +1295,28 @@ async function bootstrap() {
             client.countryCode = sanitizeCountryCode(msg.countryCode);
             client.skinId = sanitizeSkinId(msg.skinId);
             client.roomCode = code;
-            if (!room.hostId || !room.clients.has(room.hostId)) {
+            const becameHost = !room.hostId || !room.clients.has(room.hostId);
+            if (becameHost) {
               room.hostId = client.id;
             }
+            const wagerRequired = isRoomWagerRequired(room);
+            client.seatStatus = wagerRequired && !becameHost ? 'unpaid' : 'free';
+            client.paidAmountKes = 0;
             room.clients.set(client.id, client);
 
             if (room.status === 'playing' && room.engine) {
-              room.engine.addPlayer(
-                client.id,
-                client.name,
-                client.skinId,
-                false,
-                client.countryCode
-              );
+              if (!wagerRequired || becameHost) {
+                room.engine.addPlayer(
+                  client.id,
+                  client.name,
+                  client.skinId,
+                  false,
+                  client.countryCode
+                );
+              }
               sendJson(ws, {
                 type: 'match_started',
+                adminToken: becameHost ? room.adminToken : undefined,
                 room: getRoomInfo(room),
                 world: room.engine.getFullStatePayload(),
                 chatHistory: room.chatHistory,
@@ -806,6 +1333,7 @@ async function bootstrap() {
               sendJson(ws, {
                 type: 'room_joined',
                 playerId: client.id,
+                adminToken: becameHost ? room.adminToken : undefined,
                 room: getRoomInfo(room),
                 chatHistory: room.chatHistory,
                 voicePeers: getRoomVoicePeers(room),
@@ -847,7 +1375,9 @@ async function bootstrap() {
           case 'update_room_settings': {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
-            if (!room || room.hostId !== client.id || room.status === 'playing') return;
+            if (!room || !verifyAdminToken(room, client, msg.adminToken) || room.status === 'playing') {
+              return;
+            }
 
             const s = msg.settings || {};
             if (typeof s.mapId === 'string' && MAPS.some((m) => m.id === s.mapId)) {
@@ -865,13 +1395,38 @@ async function bootstrap() {
             if (s.matchMode === 'endless' || s.matchMode === 'timed') {
               room.settings.matchMode = s.matchMode;
             }
-            if (!room.persistentPublic && typeof s.isPublic === 'boolean') {
-              room.settings.isPublic = s.isPublic;
+            if (
+              !room.persistentPublic &&
+              (s.roomKind === 'public' || s.roomKind === 'private' || s.roomKind === 'wager')
+            ) {
+              room.settings.roomKind = s.roomKind;
             }
-            if (!room.settings.isPublic) {
+            if (!room.persistentPublic && typeof s.isPublic === 'boolean') {
+              room.settings.isPublic = room.settings.roomKind === 'public' ? true : room.settings.roomKind === 'private' ? false : s.isPublic;
+            }
+            if (room.settings.roomKind !== 'public') {
               room.settings.botCount = 0;
             } else if (typeof s.botCount === 'number' && Number.isFinite(s.botCount)) {
               room.settings.botCount = Math.max(0, Math.min(8, Math.round(s.botCount)));
+            }
+
+            if (s.wager && typeof s.wager === 'object') {
+              const prevRequired = isRoomWagerRequired(room);
+              room.settings.wager = sanitizeWagerSettings(
+                { ...room.settings.wager, ...s.wager },
+                room.settings.roomKind
+              );
+              const nowRequired = isRoomWagerRequired(room);
+              if (prevRequired !== nowRequired) {
+                for (const c of room.clients.values()) {
+                  if (c.id === room.hostId) continue;
+                  if (nowRequired && c.seatStatus === 'free') {
+                    c.seatStatus = 'unpaid';
+                  } else if (!nowRequired && c.seatStatus === 'unpaid') {
+                    c.seatStatus = 'free';
+                  }
+                }
+              }
             }
 
             broadcastRoom(room, {
@@ -971,10 +1526,361 @@ async function bootstrap() {
             break;
           }
 
+          case 'submit_mpesa_claim': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !isRoomWagerRequired(room)) return;
+            if (!room.settings.wager.bettingOpen && client.id !== room.hostId) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Room Admin has locked new paid entries.' });
+              return;
+            }
+            const phone = sanitizePhoneNumber(msg.phoneNumber);
+            const txCode = sanitizeMpesaTxCode(msg.txCode);
+            if (!phone) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Enter a valid Kenyan M-Pesa phone number (e.g. 0712345678).' });
+              return;
+            }
+            if (!txCode) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Enter the M-Pesa confirmation code (8-14 alphanumeric chars).' });
+              return;
+            }
+            if (room.usedTxCodes.has(txCode)) {
+              sendJson(ws, { type: 'mpesa_error', message: `M-Pesa code ${txCode} has already been used in this room.` });
+              return;
+            }
+
+            room.usedTxCodes.add(txCode);
+            const amount = room.settings.wager.entryFeeKes;
+            client.mpesaPhone = phone;
+
+            if (client.id === room.hostId) {
+              // Admin funding their own spot goes straight into the Pot
+              client.seatStatus = 'paid';
+              client.paidAmountKes += amount;
+              room.claims.push({
+                id: `clm_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                playerId: client.id,
+                playerName: client.name,
+                phoneNumber: phone,
+                txCode,
+                amountKes: amount,
+                method: 'send_money',
+                status: 'approved',
+                createdAt: now,
+              });
+              pushSystemChat(room, `Admin ${client.name} staked KES ${amount} into the Prize Pot.`);
+            } else {
+              client.seatStatus = 'pending_review';
+              room.claims.push({
+                id: `clm_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                playerId: client.id,
+                playerName: client.name,
+                phoneNumber: phone,
+                txCode,
+                amountKes: amount,
+                method: 'send_money',
+                status: 'pending',
+                createdAt: now,
+              });
+              pushSystemChat(room, `${client.name} sent KES ${amount} (Ref: ${txCode}) — awaiting Admin approval.`);
+            }
+
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'trigger_mpesa_stk': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !room.settings.wager.enabled) return;
+            if (!isDarajaConfigured()) {
+              sendJson(ws, {
+                type: 'mpesa_error',
+                message: 'Automatic STK Push is not configured on this server yet. Send money via M-Pesa to the Admin number and submit your confirmation code for instant approval.',
+              });
+              return;
+            }
+            const phone = sanitizePhoneNumber(msg.phoneNumber);
+            if (!phone) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Enter a valid M-Pesa phone number (07... or 2547...).' });
+              return;
+            }
+            const purpose = msg.purpose === 'side_bet' ? 'side_bet' : 'seat';
+            const amount =
+              purpose === 'seat'
+                ? room.settings.wager.entryFeeKes
+                : sanitizeKesAmount(msg.amountKes, 10, 50_000);
+            if (!amount) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Invalid KES amount.' });
+              return;
+            }
+            const targetPlayer =
+              typeof msg.targetPlayerId === 'string'
+                ? room.clients.get(msg.targetPlayerId)
+                : undefined;
+
+            const callbackUrl =
+              process.env.MPESA_CALLBACK_URL?.trim() ||
+              `${process.env.APP_URL || ''}/api/mpesa/callback${
+                process.env.MPESA_CALLBACK_SECRET
+                  ? `?secret=${encodeURIComponent(process.env.MPESA_CALLBACK_SECRET)}`
+                  : ''
+              }`;
+
+            initiateDarajaStkPush({
+              phone254: phone,
+              amountKes: amount,
+              accountRef: room.code,
+              description: purpose === 'seat' ? `Spot ${room.code}` : `Bet ${room.code}`,
+              callbackUrl,
+            })
+              .then((res) => {
+                pendingStkCheckouts.set(res.checkoutRequestId, {
+                  roomCode: room.code,
+                  playerId: client.id,
+                  amountKes: amount,
+                  phoneNumber: phone,
+                  purpose,
+                  targetPlayerId: targetPlayer?.id,
+                  targetPlayerName: targetPlayer?.name,
+                  createdAt: Date.now(),
+                });
+                sendJson(ws, { type: 'mpesa_stk_sent', message: res.customerMessage });
+              })
+              .catch((err: Error) => {
+                sendJson(ws, { type: 'mpesa_error', message: err.message });
+              });
+            break;
+          }
+
+          case 'submit_side_bet': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !room.settings.wager.enabled) return;
+            if (!room.settings.wager.bettingOpen) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Side betting is currently locked by the Admin.' });
+              return;
+            }
+            const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+            const target = room.clients.get(targetId);
+            if (!target) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Select a player currently in the room.' });
+              return;
+            }
+            const amount = sanitizeKesAmount(msg.amountKes, 10, 50_000);
+            const phone = sanitizePhoneNumber(msg.phoneNumber);
+            const txCode = sanitizeMpesaTxCode(msg.txCode);
+            if (!amount) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Side bet must be between KES 10 and 50,000.' });
+              return;
+            }
+            if (!phone) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Enter a valid M-Pesa phone number.' });
+              return;
+            }
+            if (!txCode) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Enter a valid M-Pesa transaction code.' });
+              return;
+            }
+            if (room.usedTxCodes.has(txCode)) {
+              sendJson(ws, { type: 'mpesa_error', message: `M-Pesa code ${txCode} already submitted.` });
+              return;
+            }
+
+            room.usedTxCodes.add(txCode);
+            const autoApprove = client.id === room.hostId;
+            room.sideBets.push({
+              id: `bet_${now}_${Math.random().toString(36).slice(2, 6)}`,
+              bettorId: client.id,
+              bettorName: client.name,
+              targetPlayerId: target.id,
+              targetPlayerName: target.name,
+              amountKes: amount,
+              phoneNumber: phone,
+              txCode,
+              status: autoApprove ? 'approved' : 'pending',
+              createdAt: now,
+            });
+            pushSystemChat(
+              room,
+              `${client.name} placed KES ${amount} bet on ${target.name}${autoApprove ? '!' : ' (pending Admin approval).'}`
+            );
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'review_mpesa_claim': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
+
+            const claim = room.claims.find((c) => c.id === msg.claimId && c.status === 'pending');
+            if (!claim) return;
+
+            const approve = msg.decision === 'approve';
+            claim.status = approve ? 'approved' : 'rejected';
+            const payer = room.clients.get(claim.playerId);
+            if (payer) {
+              if (approve) {
+                payer.seatStatus = 'paid';
+                payer.paidAmountKes += claim.amountKes;
+                if (room.status === 'playing' && room.engine) {
+                  room.engine.addPlayer(payer.id, payer.name, payer.skinId, false, payer.countryCode);
+                  room.startedContenderCount++;
+                }
+                pushSystemChat(room, `Admin approved ${payer.name}'s spot (KES ${claim.amountKes})!`);
+              } else {
+                payer.seatStatus = 'rejected';
+                pushSystemChat(room, `Admin declined M-Pesa receipt ${claim.txCode} for ${payer.name}.`);
+              }
+            }
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'review_side_bet': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
+
+            const bet = room.sideBets.find((b) => b.id === msg.betId && b.status === 'pending');
+            if (!bet) return;
+            bet.status = msg.decision === 'approve' ? 'approved' : 'rejected';
+            pushSystemChat(
+              room,
+              `Admin ${bet.status} ${bet.bettorName}'s KES ${bet.amountKes} bet on ${bet.targetPlayerName}.`
+            );
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'host_seed_stake': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
+            const amt = sanitizeKesAmount(msg.amountKes ?? room.settings.wager.entryFeeKes, 10, 100_000);
+            if (!amt) return;
+            client.seatStatus = 'paid';
+            client.paidAmountKes += amt;
+            pushSystemChat(room, `Admin ${client.name} added KES ${amt} to the Prize Pot!`);
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'admin_command': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
+            const action = msg.action as AdminActionType;
+            const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+
+            switch (action) {
+              case 'toggle_pause':
+                if (room.status === 'playing') {
+                  room.pausedByAdmin = !room.pausedByAdmin;
+                  pushSystemChat(
+                    room,
+                    room.pausedByAdmin ? 'Arena PAUSED by Room Admin.' : 'Arena RESUMED by Room Admin!'
+                  );
+                  broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+                }
+                break;
+              case 'set_speed':
+                if (room.engine && (msg.speedMode === 'normal' || msg.speedMode === 'turbo')) {
+                  room.settings.speedMode = msg.speedMode;
+                  room.engine.setDynamicSpeedMode(msg.speedMode);
+                  pushSystemChat(room, `Admin switched arena speed to ${msg.speedMode.toUpperCase()}!`);
+                  broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+                }
+                break;
+              case 'drop_blasts':
+                if (room.engine && room.status === 'playing') {
+                  room.engine.spawnBlastZoneWave(4);
+                  pushSystemChat(room, 'Admin dropped 4 volatile Blast Zones!');
+                }
+                break;
+              case 'drop_pickups':
+                if (room.engine && room.status === 'playing') {
+                  room.engine.spawnPickupWave(4);
+                  pushSystemChat(room, 'Admin dropped Shield & Overdrive perks!');
+                }
+                break;
+              case 'adjust_time':
+                if (room.engine && room.status === 'playing') {
+                  const delta = Number(msg.deltaSeconds);
+                  if (Number.isFinite(delta)) {
+                    if (delta === -999) {
+                      room.engine.setTimeLeftExact(15);
+                      pushSystemChat(room, 'Admin triggered 15s SUDDEN DEATH!');
+                    } else {
+                      room.engine.adjustTimeLeft(Math.max(-120, Math.min(180, Math.round(delta))));
+                      pushSystemChat(
+                        room,
+                        `Admin ${delta >= 0 ? 'added' : 'trimmed'} ${Math.abs(Math.round(delta))}s match time.`
+                      );
+                    }
+                  }
+                }
+                break;
+              case 'toggle_betting':
+                room.settings.wager.bettingOpen = !room.settings.wager.bettingOpen;
+                pushSystemChat(
+                  room,
+                  room.settings.wager.bettingOpen
+                    ? 'Admin opened betting & spot buy-ins.'
+                    : 'Admin locked betting & new entries.'
+                );
+                broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+                break;
+              case 'freeze_player':
+                if (room.engine && targetId && room.engine.adminFreezePlayer(targetId, 4)) {
+                  const pName = room.clients.get(targetId)?.name || 'Player';
+                  pushSystemChat(room, `Admin froze ${pName} for 4s!`);
+                }
+                break;
+              case 'shield_player':
+                if (room.engine && targetId && room.engine.adminGiftShield(targetId, 6)) {
+                  const pName = room.clients.get(targetId)?.name || 'Player';
+                  pushSystemChat(room, `Admin granted ${pName} a 6s Phase Shield!`);
+                }
+                break;
+              case 'eliminate_player':
+                if (room.engine && targetId && room.engine.adminEliminatePlayer(targetId)) {
+                  const pName = room.clients.get(targetId)?.name || 'Player';
+                  pushSystemChat(room, `Admin eliminated ${pName}!`);
+                }
+                break;
+              case 'respawn_player':
+                if (room.engine && targetId && room.engine.respawnPlayer(targetId)) {
+                  const pName = room.clients.get(targetId)?.name || 'Player';
+                  pushSystemChat(room, `Admin respawned ${pName}.`);
+                }
+                break;
+              case 'kick_player': {
+                const target = room.clients.get(targetId);
+                if (target && target.id !== room.hostId) {
+                  sendJson(target.ws, {
+                    type: 'room_error',
+                    message: 'You were removed from the room by the Admin.',
+                  });
+                  leaveCurrentRoom(target);
+                  pushSystemChat(room, `Admin removed ${target.name} from the room.`);
+                }
+                break;
+              }
+              case 'settle_match':
+                if (room.engine && room.status === 'playing') {
+                  finishRoomMatch(room, room.engine.getSnapshots(), true);
+                }
+                break;
+            }
+            break;
+          }
+
           case 'start_match': {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
-            if (!room || room.hostId !== client.id) return;
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
             startRoomMatch(room);
             break;
           }
@@ -982,9 +1888,10 @@ async function bootstrap() {
           case 'return_to_lobby': {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
-            if (!room || room.hostId !== client.id) return;
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
             stopRoomLoop(room);
             room.status = 'lobby';
+            room.pausedByAdmin = false;
             room.engine = null;
             broadcastRoom(room, {
               type: 'room_updated',
@@ -996,7 +1903,7 @@ async function bootstrap() {
           case 'input': {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
-            if (!room || !room.engine || room.status !== 'playing') return;
+            if (!room || !room.engine || room.status !== 'playing' || room.pausedByAdmin) return;
             let angleArg: number | null = null;
             if (msg.angle !== null && msg.angle !== undefined) {
               const parsed = Number(msg.angle);
@@ -1016,7 +1923,13 @@ async function bootstrap() {
           case 'respawn': {
             if (!client.roomCode) return;
             const room = rooms.get(client.roomCode);
-            if (!room || !room.engine || room.status !== 'playing') return;
+            if (!room || !room.engine || room.status !== 'playing' || room.pausedByAdmin) return;
+            if (room.settings.wager.enabled && room.settings.wager.winRule === 'last_standing') {
+              return;
+            }
+            if (isRoomWagerRequired(room) && client.id !== room.hostId && client.seatStatus !== 'paid') {
+              return;
+            }
             room.engine.respawnPlayer(client.id);
             break;
           }

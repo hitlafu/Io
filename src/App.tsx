@@ -14,9 +14,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Lock,
+  Banknote,
+  Crown,
   X,
 } from 'lucide-react';
 import {
+  AdminCommandPayload,
   ArenaShape,
   ArenaSize,
   ChatMessage,
@@ -25,9 +28,11 @@ import {
   MatchMode,
   MatchSummary,
   MAX_ROOM_PLAYERS,
+  PayoutSplit,
   RoomInfo,
   RoomSettings,
   VoicePeerState,
+  WagerWinRule,
   WorldTickPayload,
 } from './shared/types';
 import { COUNTRIES, getCountryByCode } from './shared/countries';
@@ -69,7 +74,7 @@ export default function App() {
 
   // Modals
   const [openModal, setOpenModal] = useState<
-    'none' | 'skins' | 'maps' | 'settings' | 'leaderboard' | 'rules'
+    'none' | 'skins' | 'maps' | 'settings' | 'leaderboard' | 'rules' | 'wager_create'
   >('none');
   const [paused, setPaused] = useState(false);
   const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
@@ -78,6 +83,15 @@ export default function App() {
   const [publicRooms, setPublicRooms] = useState<RoomInfo[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
 
+  // M-Pesa Wager Room quick-setup state
+  const [wagerEntryKes, setWagerEntryKes] = useState('100');
+  const [wagerPhone, setWagerPhone] = useState('0712 345 678');
+  const [wagerRecipient, setWagerRecipient] = useState(() => loadProfile().name || 'Room Admin');
+  const [wagerWinRule, setWagerWinRule] = useState<WagerWinRule>('timed_highest');
+  const [wagerSplit, setWagerSplit] = useState<PayoutSplit>('winner_all');
+  const [wagerAdminPlays, setWagerAdminPlays] = useState(true);
+  const [wagerListedPublic, setWagerListedPublic] = useState(false);
+
   // Multiplayer state
   const [joinCode, setJoinCode] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -85,9 +99,12 @@ export default function App() {
     return /^[A-Z0-9]{4,8}$/.test(raw) ? raw : '';
   });
   const [mpError, setMpError] = useState<string | null>(null);
+  const [mpesaFeedback, setMpesaFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
   const [roomInfo, setRoomInfo] = useState<RoomInfo | null>(null);
   const [localMpId, setLocalMpId] = useState<string>('');
   const localMpIdRef = useRef<string>('');
+  const adminTokenRef = useRef<string | null>(null);
+  const [isRoomAdmin, setIsRoomAdmin] = useState(false);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [initialMpWorld, setInitialMpWorld] = useState<WorldTickPayload | null>(null);
   const latestWorldTickRef = useRef<WorldTickPayload | null>(null);
@@ -259,11 +276,25 @@ export default function App() {
               localMpIdRef.current = msg.playerId;
               setLocalMpId(msg.playerId);
               break;
+            case 'admin_promoted':
+              if (typeof msg.adminToken === 'string') {
+                adminTokenRef.current = msg.adminToken;
+                setIsRoomAdmin(true);
+              }
+              break;
             case 'room_joined': {
               setMpError(null);
+              setMpesaFeedback(null);
               if (msg.playerId) {
                 localMpIdRef.current = msg.playerId;
                 setLocalMpId(msg.playerId);
+              }
+              if (typeof msg.adminToken === 'string') {
+                adminTokenRef.current = msg.adminToken;
+                setIsRoomAdmin(true);
+              } else {
+                adminTokenRef.current = null;
+                setIsRoomAdmin(false);
               }
               setRoomInfo(msg.room);
               setChatMessages(Array.isArray(msg.chatHistory) ? msg.chatHistory : []);
@@ -278,11 +309,30 @@ export default function App() {
               break;
             case 'room_error':
               setMpError(msg.message || 'Room error');
+              if (typeof msg.message === 'string' && msg.message.includes('removed from the room')) {
+                adminTokenRef.current = null;
+                setIsRoomAdmin(false);
+                setRoomInfo(null);
+                setScreen('TITLE');
+              }
+              break;
+            case 'mpesa_error':
+              setMpesaFeedback({ type: 'error', text: msg.message || 'M-Pesa request failed.' });
+              break;
+            case 'mpesa_stk_sent':
+              setMpesaFeedback({
+                type: 'info',
+                text: msg.message || 'M-Pesa STK Push sent! Enter your PIN on your phone.',
+              });
               break;
             case 'match_started': {
               setMpError(null);
               setMatchSummary(null);
               setPaused(false);
+              if (typeof msg.adminToken === 'string') {
+                adminTokenRef.current = msg.adminToken;
+                setIsRoomAdmin(true);
+              }
               setRoomInfo(msg.room);
               if (Array.isArray(msg.chatHistory)) {
                 setChatMessages(msg.chatHistory);
@@ -326,28 +376,46 @@ export default function App() {
               break;
             case 'match_ended': {
               const players = msg.players || [];
-              const local =
-                players.find((p: { id: string }) => p.id === localMpIdRef.current) || players[0];
-              if (local) {
-                const won = Boolean(msg.winner && msg.winner.id === local.id);
-                if (won) soundEngine.playVictory();
-                const summary: MatchSummary = {
-                  mode: 'multiplayer',
-                  won,
-                  reason: won ? '1st Place Victory!' : `Winner: ${msg.winner?.name || 'Opponent'}`,
-                  score: local.score,
-                  peakPct: local.peakPct,
-                  finalPct: local.territoryPct,
-                  kills: local.kills,
-                  survivalSeconds: 180,
-                  playerName: local.name,
-                  countryCode: local.countryCode,
-                  skinId: local.skinId,
-                  winnerName: msg.winner?.name,
-                  winnerSkinId: msg.winner?.skinId,
-                  winnerCountryCode: msg.winner?.countryCode,
-                };
-                setMatchSummary(summary);
+              const local = players.find((p: { id: string }) => p.id === localMpIdRef.current);
+              const winner = msg.winner;
+              const won = Boolean(winner && local && winner.id === local.id);
+              if (won) soundEngine.playVictory();
+              setRoomInfo((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      status: 'ended',
+                      pausedByAdmin: false,
+                      wagerState: msg.payoutSummary
+                        ? { ...prev.wagerState, payoutSummary: msg.payoutSummary }
+                        : prev.wagerState,
+                    }
+                  : prev
+              );
+              const summary: MatchSummary = {
+                mode: 'multiplayer',
+                won,
+                reason: won
+                  ? '1st Place Victory!'
+                  : winner
+                  ? `Winner: ${winner.name}`
+                  : 'Match Complete',
+                score: local?.score || 0,
+                peakPct: local?.peakPct || 0,
+                finalPct: local?.territoryPct || 0,
+                kills: local?.kills || 0,
+                survivalSeconds: 180,
+                playerName: local?.name || profile.name.trim() || 'Spectator',
+                countryCode: local?.countryCode || profile.countryCode,
+                skinId: local?.skinId || profile.skinId,
+                winnerName: winner?.name,
+                winnerSkinId: winner?.skinId,
+                winnerCountryCode: winner?.countryCode,
+                payoutSummary: msg.payoutSummary,
+                entryFeeKes: msg.entryFeeKes,
+              };
+              setMatchSummary(summary);
+              if (local && local.score > 0) {
                 submitLeaderboardScore(summary);
               }
               break;
@@ -363,6 +431,9 @@ export default function App() {
           window.clearInterval(pingIntervalRef.current);
           pingIntervalRef.current = null;
         }
+        adminTokenRef.current = null;
+        setIsRoomAdmin(false);
+        setMpesaFeedback(null);
         setPingMs(null);
         resetCommsState();
         if (wsRef.current === ws) {
@@ -370,7 +441,7 @@ export default function App() {
         }
       };
     });
-  }, [resetCommsState, submitLeaderboardScore]);
+  }, [profile.countryCode, profile.name, profile.skinId, resetCommsState, submitLeaderboardScore]);
 
   const handleJoinRoom = useCallback(
     async (codeOverride?: string) => {
@@ -457,6 +528,8 @@ export default function App() {
   const handleCreateRoom = async () => {
     soundEngine.playUiClick();
     setMpError(null);
+    adminTokenRef.current = null;
+    setIsRoomAdmin(false);
     try {
       const ws = await ensureSocket();
       ws.send(
@@ -467,10 +540,48 @@ export default function App() {
           skinId: profile.skinId,
           mapId: soloMapId,
           arenaShape: soloShape,
+          roomKind: 'private',
           isPublic: false,
           botCount: 0,
         })
       );
+    } catch (err) {
+      setMpError((err as Error).message);
+    }
+  };
+
+  const handleCreateWagerRoom = async () => {
+    soundEngine.playUiClick();
+    setMpError(null);
+    adminTokenRef.current = null;
+    setIsRoomAdmin(false);
+    try {
+      const ws = await ensureSocket();
+      ws.send(
+        JSON.stringify({
+          type: 'create_room',
+          name: profile.name.trim() || 'Player',
+          countryCode: profile.countryCode,
+          skinId: profile.skinId,
+          mapId: soloMapId,
+          arenaShape: soloShape,
+          roomKind: 'wager',
+          isPublic: wagerListedPublic,
+          botCount: 0,
+          wager: {
+            enabled: true,
+            entryFeeKes: Math.max(10, Math.min(100000, Number(wagerEntryKes) || 100)),
+            mpesaSendNumber: wagerPhone.trim() || '0712 345 678',
+            mpesaRecipientName: wagerRecipient.trim() || profile.name.trim() || 'Room Admin',
+            winRule: wagerWinRule,
+            targetPct: 40,
+            payoutSplit: wagerSplit,
+            bettingOpen: true,
+            adminPlays: wagerAdminPlays,
+          },
+        })
+      );
+      setOpenModal('none');
     } catch (err) {
       setMpError((err as Error).message);
     }
@@ -483,6 +594,9 @@ export default function App() {
       }
       wsRef.current.send(JSON.stringify({ type: 'leave_room' }));
     }
+    adminTokenRef.current = null;
+    setIsRoomAdmin(false);
+    setMpesaFeedback(null);
     resetCommsState();
     setRoomInfo(null);
     setInitialMpWorld(null);
@@ -492,6 +606,110 @@ export default function App() {
     setPaused(false);
     setScreen('TITLE');
   };
+
+  const handleSubmitMpesaClaim = useCallback((phoneNumber: string, txCode: string) => {
+    setMpesaFeedback(null);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'submit_mpesa_claim',
+          phoneNumber,
+          txCode,
+        })
+      );
+    }
+  }, []);
+
+  const handleTriggerStkPush = useCallback(
+    (
+      phoneNumber: string,
+      purpose: 'seat' | 'side_bet',
+      amountKes?: number,
+      targetPlayerId?: string
+    ) => {
+      setMpesaFeedback(null);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'trigger_mpesa_stk',
+            phoneNumber,
+            purpose,
+            amountKes,
+            targetPlayerId,
+          })
+        );
+      }
+    },
+    []
+  );
+
+  const handleSubmitSideBet = useCallback(
+    (targetPlayerId: string, amountKes: number, phoneNumber: string, txCode: string) => {
+      setMpesaFeedback(null);
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'submit_side_bet',
+            targetPlayerId,
+            amountKes,
+            phoneNumber,
+            txCode,
+          })
+        );
+      }
+    },
+    []
+  );
+
+  const handleAdminCommand = useCallback((cmd: AdminCommandPayload) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'admin_command',
+          adminToken: adminTokenRef.current,
+          ...cmd,
+        })
+      );
+    }
+  }, []);
+
+  const handleReviewMpesaClaim = useCallback((claimId: string, decision: 'approve' | 'reject') => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'review_mpesa_claim',
+          adminToken: adminTokenRef.current,
+          claimId,
+          decision,
+        })
+      );
+    }
+  }, []);
+
+  const handleReviewSideBet = useCallback((betId: string, decision: 'approve' | 'reject') => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'review_side_bet',
+          adminToken: adminTokenRef.current,
+          betId,
+          decision,
+        })
+      );
+    }
+  }, []);
+
+  const handleHostSeedStake = useCallback((amountKes?: number) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'host_seed_stake',
+          adminToken: adminTokenRef.current,
+          amountKes,
+        })
+      );
+    }
+  }, []);
 
   const handleSendChat = useCallback((text: string) => {
     const trimmed = text.trim().slice(0, 160);
@@ -958,15 +1176,25 @@ export default function App() {
                                   <span className="truncate font-medium">
                                     {getMapById(r.settings.mapId).name}
                                   </span>
+                                  {r.settings.wager.enabled && (
+                                    <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-num text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                      KES {r.settings.wager.entryFeeKes}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="truncate text-[11px] capitalize text-slate-500 dark:text-slate-400">
                                   {r.settings.arenaShape} · {r.players.length}/{r.maxPlayers || MAX_ROOM_PLAYERS} players
+                                  {r.settings.wager.enabled ? ` · Pot KES ${r.wagerState.totalPotKes}` : ''}
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => handleJoinRoom(r.code)}
-                                className="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+                                className={`inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors ${
+                                  r.settings.wager.enabled
+                                    ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                }`}
                               >
                                 Join
                               </button>
@@ -980,16 +1208,16 @@ export default function App() {
                       <div className="mb-1 flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
                           <Lock className="h-3.5 w-3.5 text-emerald-500" />
-                          <span>Private Invite-Only Room</span>
+                          <span>Private & M-Pesa Wager Rooms</span>
                         </span>
                         <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                           0 AI Bots
                         </span>
                       </div>
                       <p className="mb-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        Real people with your code only — start solo anytime while friends join live.
+                        Play private with friends, or host an M-Pesa Wager Arena where you control gameplay & payouts.
                       </p>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
                           onClick={handleCreateRoom}
@@ -999,24 +1227,37 @@ export default function App() {
                           <span>Create Private</span>
                         </button>
 
-                        <div className="flex h-11 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
-                          <input
-                            type="text"
-                            maxLength={8}
-                            value={joinCode}
-                            onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                            placeholder="ROOM CODE"
-                            className="w-full min-w-0 bg-transparent px-3 font-mono-num text-xs font-bold tracking-wider text-slate-900 uppercase outline-none placeholder:font-sans placeholder:font-medium placeholder:tracking-normal placeholder:text-slate-400 dark:text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleJoinRoom()}
-                            aria-label="Join Room"
-                            className="flex w-11 shrink-0 items-center justify-center bg-slate-900 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
-                          >
-                            <ArrowRight className="h-4 w-4" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playUiClick();
+                            setOpenModal('wager_create');
+                          }}
+                          className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 text-xs font-bold text-slate-950 shadow-xs transition-colors hover:bg-amber-400"
+                        >
+                          <Banknote className="h-4 w-4 shrink-0" />
+                          <span>M-Pesa Wager</span>
+                        </button>
+                      </div>
+
+                      <div className="mt-2 flex h-11 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+                        <input
+                          type="text"
+                          maxLength={8}
+                          value={joinCode}
+                          onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                          placeholder="ENTER ROOM CODE"
+                          className="w-full min-w-0 bg-transparent px-3 font-mono-num text-xs font-bold tracking-wider text-slate-900 uppercase outline-none placeholder:font-sans placeholder:font-medium placeholder:tracking-normal placeholder:text-slate-400 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleJoinRoom()}
+                          aria-label="Join Room"
+                          className="flex items-center gap-1.5 bg-slate-900 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700"
+                        >
+                          <span>Join</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </button>
                       </div>
 
                       {mpError && (
@@ -1043,6 +1284,8 @@ export default function App() {
         <LobbyModal
           room={roomInfo}
           localPlayerId={localMpId}
+          isAdmin={isRoomAdmin}
+          mpesaFeedback={mpesaFeedback}
           chatMessages={chatMessages}
           voice={voiceState}
           onSendChat={handleSendChat}
@@ -1051,18 +1294,31 @@ export default function App() {
           onToggleVoiceMute={handleToggleVoiceMute}
           onToggleVoiceDeafen={handleToggleVoiceDeafen}
           onUpdateSettings={(nextSettings: Partial<RoomSettings>) => {
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
               wsRef.current.send(
                 JSON.stringify({
                   type: 'update_room_settings',
+                  adminToken: adminTokenRef.current,
                   settings: nextSettings,
                 })
               );
             }
           }}
+          onSubmitMpesaClaim={handleSubmitMpesaClaim}
+          onTriggerStkPush={handleTriggerStkPush}
+          onSubmitSideBet={handleSubmitSideBet}
+          onAdminCommand={handleAdminCommand}
+          onReviewMpesaClaim={handleReviewMpesaClaim}
+          onReviewSideBet={handleReviewSideBet}
+          onHostSeedStake={handleHostSeedStake}
           onStartMatch={() => {
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              wsRef.current.send(JSON.stringify({ type: 'start_match' }));
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
+              wsRef.current.send(
+                JSON.stringify({
+                  type: 'start_match',
+                  adminToken: adminTokenRef.current,
+                })
+              );
             }
           }}
           onLeaveRoom={handleLeaveRoom}
@@ -1102,6 +1358,9 @@ export default function App() {
           skinId={profile.skinId}
           settings={settings}
           localPlayerId={localMpId}
+          room={roomInfo}
+          isAdmin={isRoomAdmin}
+          mpesaFeedback={mpesaFeedback}
           initialWorld={initialMpWorld}
           latestWorldTickRef={latestWorldTickRef}
           pendingWorldTicksRef={pendingMpTicksRef}
@@ -1113,6 +1372,13 @@ export default function App() {
           onLeaveVoice={handleLeaveVoice}
           onToggleVoiceMute={handleToggleVoiceMute}
           onToggleVoiceDeafen={handleToggleVoiceDeafen}
+          onAdminCommand={handleAdminCommand}
+          onReviewMpesaClaim={handleReviewMpesaClaim}
+          onReviewSideBet={handleReviewSideBet}
+          onHostSeedStake={handleHostSeedStake}
+          onSubmitMpesaClaim={handleSubmitMpesaClaim}
+          onTriggerStkPush={handleTriggerStkPush}
+          onSubmitSideBet={handleSubmitSideBet}
           onSendInput={(angle, boost, power) => {
             if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
               wsRef.current.send(JSON.stringify({ type: 'input', angle, boost, power: Boolean(power) }));
@@ -1156,12 +1422,15 @@ export default function App() {
             setMatchSummary(null);
             if (matchSummary.mode === 'multiplayer') {
               if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                const isHost = roomInfo?.players.some((p) => p.id === localMpId && p.isHost);
-                if (isHost) {
-                  wsRef.current.send(JSON.stringify({ type: 'start_match' }));
-                } else {
-                  setScreen('LOBBY');
+                if (isRoomAdmin && adminTokenRef.current) {
+                  wsRef.current.send(
+                    JSON.stringify({
+                      type: 'return_to_lobby',
+                      adminToken: adminTokenRef.current,
+                    })
+                  );
                 }
+                setScreen('LOBBY');
               } else {
                 setScreen('TITLE');
               }
@@ -1215,6 +1484,183 @@ export default function App() {
         <LeaderboardModal onClose={() => setOpenModal('none')} />
       )}
 
+      {openModal === 'wager_create' && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-3 sm:p-4">
+          <div className="scroll-touch flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                  <Banknote className="h-5 w-5" />
+                </span>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                    Create M-Pesa Wager Arena
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Admin-controlled stakes, live bets & paid player spots
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpenModal('none')}
+                aria-label="Close wager setup"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Entry Fee (KES)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={100000}
+                    value={wagerEntryKes}
+                    onChange={(e) => setWagerEntryKes(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-num text-sm font-bold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Your M-Pesa Number
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={20}
+                    value={wagerPhone}
+                    onChange={(e) => setWagerPhone(e.target.value)}
+                    placeholder="0712 345 678"
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-num text-sm font-bold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  M-Pesa Recipient / Till Name
+                </label>
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={wagerRecipient}
+                  onChange={(e) => setWagerRecipient(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Win Condition
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'timed_highest', label: '3-Min Area' },
+                      { id: 'target_pct', label: 'First 40%' },
+                      { id: 'last_standing', label: 'Last Standing' },
+                    ] as Array<{ id: WagerWinRule; label: string }>
+                  ).map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setWagerWinRule(r.id);
+                      }}
+                      className={`h-9 rounded-xl border text-xs font-bold transition-colors ${
+                        wagerWinRule === r.id
+                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                          : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Prize Pot Split
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'winner_all', label: '100% Winner' },
+                      { id: 'top_two', label: '80/20 Top 2' },
+                      { id: 'host_cut_10', label: '90/10 Host' },
+                    ] as Array<{ id: PayoutSplit; label: string }>
+                  ).map((sp) => (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        setWagerSplit(sp.id);
+                      }}
+                      className={`h-9 rounded-xl border text-xs font-bold transition-colors ${
+                        wagerSplit === sp.id
+                          ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                      }`}
+                    >
+                      {sp.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setWagerAdminPlays((v) => !v);
+                  }}
+                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  <Crown className="h-3.5 w-3.5 text-amber-500" />
+                  <span>{wagerAdminPlays ? 'Play + Admin' : 'Referee Only'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setWagerListedPublic((v) => !v);
+                  }}
+                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {wagerListedPublic ? (
+                    <>
+                      <Globe className="h-3.5 w-3.5 text-emerald-500" /> Listed Publicly
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="h-3.5 w-3.5 text-amber-500" /> Code-Only
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCreateWagerRoom}
+              className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-amber-500 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-400"
+            >
+              <Banknote className="h-4 w-4" />
+              <span>Open Wager Lobby</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {openModal === 'rules' && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-3 sm:p-4">
           <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-700 dark:bg-slate-900">
@@ -1242,7 +1688,7 @@ export default function App() {
                 <strong className="text-slate-900 dark:text-white">3. Cut & Absorb Opponents:</strong> Cross an opponent&apos;s exposed trail to claim all their territory and add their color trophy to your tail.
               </li>
               <li>
-                <strong className="text-slate-900 dark:text-white">4. Multi-Device Controls, Chat & Voice:</strong> Steer with touch joystick, mouse, WASD/Arrows, or a connected gamepad. In multiplayer rooms, open Room Chat & Voice anytime to message or talk live.
+                <strong className="text-slate-900 dark:text-white">4. M-Pesa Wagers & Admin Control:</strong> Host a Wager Arena or toggle betting in Private rooms. Players submit their M-Pesa confirmation code to unlock spots or bet on contenders while the Admin manages gameplay and payouts.
               </li>
             </ul>
             <button

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw, Home, Trophy, Settings, Crown } from 'lucide-react';
+import { RotateCcw, Home, Trophy, Settings, Crown, Banknote } from 'lucide-react';
 import { motion } from 'motion/react';
 import { getCountryByCode } from '../shared/countries';
 import { getSkinById } from '../shared/skins';
@@ -88,6 +88,7 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   const spotlightSkin = getSkinById(summary.winnerSkinId || summary.skinId);
   const spotlightCountry = getCountryByCode(summary.winnerCountryCode || summary.countryCode);
   const playerCountry = getCountryByCode(summary.countryCode);
+  const payout = summary.payoutSummary;
 
   // Smooth metric count-up
   useEffect(() => {
@@ -260,6 +261,67 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
               </div>
             </div>
           </motion.div>
+        )}
+
+        {/* Wager & Side-Bet Settlement Summary */}
+        {payout && (payout.totalPotKes > 0 || payout.sideBetPotKes > 0) && (
+          <div className="mt-4 space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
+                <Banknote className="h-4 w-4" /> M-Pesa Wager Settlement
+              </span>
+              {payout.settledByAdmin && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                  Admin Settled
+                </span>
+              )}
+            </div>
+
+            {payout.totalPotKes > 0 && (
+              <div className="space-y-1 rounded-lg bg-white/90 p-2.5 dark:bg-slate-900/90">
+                <div className="flex items-center justify-between font-bold text-slate-900 dark:text-white">
+                  <span className="truncate">
+                    1st · {payout.winnerName}
+                  </span>
+                  <span className="font-mono-num text-emerald-600 dark:text-emerald-400">
+                    +KES {payout.winnerPayoutKes.toLocaleString()}
+                  </span>
+                </div>
+                {payout.runnerUpName && (payout.runnerUpPayoutKes || 0) > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                    <span className="truncate">2nd · {payout.runnerUpName}</span>
+                    <span className="font-mono-num font-semibold">
+                      +KES {payout.runnerUpPayoutKes?.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+                {payout.hostFeeKes > 0 && (
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>Admin Room Cut</span>
+                    <span className="font-mono-num">KES {payout.hostFeeKes.toLocaleString()}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {payout.sideBetWinners.length > 0 && (
+              <div className="space-y-1 rounded-lg bg-white/90 p-2.5 dark:bg-slate-900/90">
+                <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                  Winning Side Bets (Pool: KES {payout.sideBetPotKes.toLocaleString()})
+                </div>
+                {payout.sideBetWinners.map((w, i) => (
+                  <div key={`${w.bettorName}_${i}`} className="flex items-center justify-between text-[11px]">
+                    <span className="truncate text-slate-700 dark:text-slate-300">
+                      {w.bettorName} (staked {w.stakedKes} on {w.targetPlayerName})
+                    </span>
+                    <span className="shrink-0 font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
+                      +KES {w.wonKes.toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Stat Grid */}

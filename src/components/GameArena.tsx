@@ -11,12 +11,16 @@ import {
   Mic,
   MicOff,
   X,
+  Banknote,
+  Crown,
+  PauseCircle,
 } from 'lucide-react';
 import { getCountryByCode } from '../shared/countries';
 import { decodeRle, TerritoryEngine } from '../shared/engine';
 import { getMapById, VOID_CELL } from '../shared/maps';
 import { getSkinById } from '../shared/skins';
 import {
+  AdminCommandPayload,
   ArenaShape,
   ArenaSize,
   BlastZoneSnapshot,
@@ -29,6 +33,7 @@ import {
   MatchSummary,
   PickupSnapshot,
   PlayerSnapshot,
+  RoomInfo,
   SkinPowerId,
   SpeedMode,
   WorldTickPayload,
@@ -36,6 +41,8 @@ import {
 import { ArenaRenderer } from '../game/renderer';
 import { soundEngine } from '../game/audio';
 import { CommsWidget, VoiceControlState } from './CommsWidget';
+import { WagerPanel } from './WagerPanel';
+import { AdminConsole } from './AdminConsole';
 
 interface GameArenaProps {
   mode: 'solo' | 'multiplayer' | 'demo';
@@ -52,11 +59,31 @@ interface GameArenaProps {
   botCount?: number;
   // Multiplayer props
   localPlayerId?: string;
+  room?: RoomInfo | null;
+  isAdmin?: boolean;
+  mpesaFeedback?: { type: 'error' | 'info'; text: string } | null;
   initialWorld?: WorldTickPayload | null;
   latestWorldTickRef?: React.MutableRefObject<WorldTickPayload | null>;
   pendingWorldTicksRef?: React.MutableRefObject<WorldTickPayload[]>;
   onSendInput?: (angle: number | null, boost: boolean, power?: boolean) => void;
   onRequestRespawn?: () => void;
+  onAdminCommand?: (cmd: AdminCommandPayload) => void;
+  onReviewMpesaClaim?: (claimId: string, decision: 'approve' | 'reject') => void;
+  onReviewSideBet?: (betId: string, decision: 'approve' | 'reject') => void;
+  onHostSeedStake?: (amountKes?: number) => void;
+  onSubmitMpesaClaim?: (phoneNumber: string, txCode: string) => void;
+  onTriggerStkPush?: (
+    phoneNumber: string,
+    purpose: 'seat' | 'side_bet',
+    amountKes?: number,
+    targetPlayerId?: string
+  ) => void;
+  onSubmitSideBet?: (
+    targetPlayerId: string,
+    amountKes: number,
+    phoneNumber: string,
+    txCode: string
+  ) => void;
   pingMs?: number | null;
   chatMessages?: ChatMessage[];
   voice?: VoiceControlState;
@@ -88,6 +115,8 @@ interface HudState {
   hasShield: boolean;
   slowedTimer: number;
   alive: boolean;
+  isSpectating: boolean;
+  pausedByAdmin: boolean;
   deathReason?: string;
   timeLeft: number;
   leaderboard: Array<{
@@ -128,11 +157,21 @@ export const GameArena: React.FC<GameArenaProps> = ({
   matchMode = 'endless',
   botCount = 7,
   localPlayerId = 'local_player',
+  room = null,
+  isAdmin = false,
+  mpesaFeedback = null,
   initialWorld,
   latestWorldTickRef,
   pendingWorldTicksRef,
   onSendInput,
   onRequestRespawn,
+  onAdminCommand,
+  onReviewMpesaClaim,
+  onReviewSideBet,
+  onHostSeedStake,
+  onSubmitMpesaClaim,
+  onTriggerStkPush,
+  onSubmitSideBet,
   pingMs,
   chatMessages = [],
   voice,
@@ -157,10 +196,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const activeSkin = getSkinById(skinId);
 
   const [isTouchDevice, setIsTouchDevice] = useState(false);
-  const [chatOpen, setChatOpen] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'comms' | 'wager' | 'admin'>('none');
   const [lastSeenChatCount, setLastSeenChatCount] = useState(chatMessages.length);
-  const chatOpenRef = useRef(false);
-  chatOpenRef.current = chatOpen;
+  const chatOpen = activeDrawer === 'comms';
 
   useEffect(() => {
     if (chatOpen) {
@@ -193,6 +231,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
     hasShield: false,
     slowedTimer: 0,
     alive: true,
+    isSpectating: false,
+    pausedByAdmin: false,
     timeLeft: -1,
     leaderboard: [],
     toasts: [],
@@ -247,6 +287,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     let mpTimeLeft = -1;
     let mpBlastZones: BlastZoneSnapshot[] = [];
     let mpPickups: PickupSnapshot[] = [];
+    let mpPausedByAdmin = false;
     const mpInterp = new Map<string, InterpPlayer>();
 
     let lastProcessedMpTick = -1;
@@ -647,12 +688,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
     let prevMs = performance.now();
 
     const applyMpTick = (netTick: WorldTickPayload) => {
-      if (!mpTerritory || netTick.tick <= lastProcessedMpTick) return;
+      if (!mpTerritory) return;
+      if (netTick.tick < lastProcessedMpTick) return;
+      if (netTick.tick === lastProcessedMpTick && !netTick.pausedByAdmin) return;
       lastProcessedMpTick = netTick.tick;
       mpTimeLeft = netTick.timeLeft;
       mpMapId = netTick.mapId || mpMapId;
       mpBlastZones = netTick.blastZones || [];
       mpPickups = netTick.pickups || [];
+      mpPausedByAdmin = Boolean(netTick.pausedByAdmin);
 
       if (netTick.territoryRle) {
         decodeRle(netTick.territoryRle, mpTerritory);
@@ -950,6 +994,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
             soundEngine.playBoost();
           }
           wasBoostingLocal = local.isBoosting;
+        } else {
+          const follow = renderPlayers.find((p) => p.alive) || renderPlayers[0];
+          if (follow) {
+            camTargetX = follow.x;
+            camTargetY = follow.y;
+          } else {
+            camTargetX = (activeGridW * activeCellSize) / 2;
+            camTargetY = (activeGridH * activeCellSize) / 2;
+          }
         }
       }
 
@@ -1021,11 +1074,23 @@ export const GameArena: React.FC<GameArenaProps> = ({
             hasShield: local.hasShield,
             slowedTimer: local.slowedTimer,
             alive: local.alive,
+            isSpectating: false,
+            pausedByAdmin: mpPausedByAdmin,
             deathReason: local.deathReason,
             timeLeft: activeTimeLeft,
             leaderboard: sortedLb,
             toasts: validToasts.map((t) => ({ id: t.id, text: t.text, color: t.color })),
           });
+        } else if (mode === 'multiplayer') {
+          setHud((prev) => ({
+            ...prev,
+            alive: false,
+            isSpectating: true,
+            pausedByAdmin: mpPausedByAdmin,
+            timeLeft: activeTimeLeft,
+            leaderboard: sortedLb,
+            toasts: validToasts.map((t) => ({ id: t.id, text: t.text, color: t.color })),
+          }));
         }
       }
     };
@@ -1246,19 +1311,38 @@ export const GameArena: React.FC<GameArenaProps> = ({
               </div>
             </div>
 
-            {/* Top-Center: Timer & Toasts */}
+            {/* Top-Center: Timer, Prize Pot, Paused Banner & Toasts */}
             <div className="flex flex-col items-center gap-1.5">
-              {hud.timeLeft >= 0 && (
-                <div
-                  className={`rounded-lg border px-2.5 py-1 font-mono-num text-xs font-bold shadow-sm sm:px-3 sm:text-sm ${
-                    hud.timeLeft <= 20
-                      ? 'border-red-500/40 bg-red-600 text-white'
-                      : isDark
-                      ? 'border-slate-700 bg-slate-900/92 text-slate-100'
-                      : 'border-slate-200 bg-white/94 text-slate-900'
-                  }`}
-                >
-                  {formatTime(hud.timeLeft)}
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {hud.timeLeft >= 0 && (
+                  <div
+                    className={`rounded-lg border px-2.5 py-1 font-mono-num text-xs font-bold shadow-sm sm:px-3 sm:text-sm ${
+                      hud.timeLeft <= 20
+                        ? 'border-red-500/40 bg-red-600 text-white'
+                        : isDark
+                        ? 'border-slate-700 bg-slate-900/92 text-slate-100'
+                        : 'border-slate-200 bg-white/94 text-slate-900'
+                    }`}
+                  >
+                    {formatTime(hud.timeLeft)}
+                  </div>
+                )}
+                {mode === 'multiplayer' && room?.settings.wager.enabled && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/95 px-2.5 py-1 font-mono-num text-xs font-extrabold text-slate-950 shadow-sm sm:text-sm">
+                    <Banknote className="h-3.5 w-3.5 shrink-0" />
+                    <span>Pot KES {room.wagerState.totalPotKes.toLocaleString()}</span>
+                    {room.wagerState.sideBetPotKes > 0 && (
+                      <span className="text-[11px] font-bold opacity-80">
+                        · Bets {room.wagerState.sideBetPotKes}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+              {mode === 'multiplayer' && (hud.pausedByAdmin || room?.pausedByAdmin) && (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-slate-950/92 px-3 py-1 text-xs font-bold text-amber-300 shadow-md">
+                  <PauseCircle className="h-3.5 w-3.5" />
+                  <span>Match Paused by Room Admin</span>
                 </div>
               )}
               {hud.toasts.map((t) => (
@@ -1346,7 +1430,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           </div>
 
-          {mode === 'multiplayer' && !hud.alive && (
+          {mode === 'multiplayer' && !hud.alive && !hud.isSpectating && (
             <div className="pointer-events-auto mx-auto flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-center shadow-lg sm:px-6 sm:py-5 dark:border-slate-700 dark:bg-slate-900">
               <div className="font-display text-base font-bold text-slate-900 sm:text-lg dark:text-white">
                 {hud.deathReason || 'You were eliminated'}
@@ -1354,19 +1438,44 @@ export const GameArena: React.FC<GameArenaProps> = ({
               <div className="text-xs text-slate-500 dark:text-slate-400">
                 Peak Territory: <span className="font-mono-num font-semibold">{hud.peakPct.toFixed(1)}%</span> · Cuts: <span className="font-mono-num font-semibold">{hud.kills}</span>
               </div>
-              <button
-                type="button"
-                onClick={onRequestRespawn}
-                className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
-              >
-                <RotateCcw className="h-4 w-4" />
-                Respawn in Arena
-              </button>
+              {room?.settings.wager.enabled && room.settings.wager.winRule === 'last_standing' ? (
+                <div className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                  Last Standing mode — spectating until match concludes
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onRequestRespawn}
+                  className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Respawn in Arena
+                </button>
+              )}
+            </div>
+          )}
+
+          {mode === 'multiplayer' && hud.isSpectating && (
+            <div className="pointer-events-auto mx-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-md dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100">
+              <span>
+                {isAdmin && room?.settings.wager.enabled && !room.settings.wager.adminPlays
+                  ? 'Admin Referee Mode · Use Admin Controls to manage match'
+                  : 'Spectating Arena · Pay M-Pesa entry in Bets to drop into battle'}
+              </span>
+              {room?.settings.wager.enabled && !isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer('wager')}
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                >
+                  Unlock Spot
+                </button>
+              )}
             </div>
           )}
 
           {/* Floating Multiplayer Chat & Voice Drawer */}
-          {mode === 'multiplayer' && chatOpen && voice && onSendChat && onJoinVoice && onLeaveVoice && onToggleVoiceMute && onToggleVoiceDeafen && (
+          {mode === 'multiplayer' && activeDrawer === 'comms' && voice && onSendChat && onJoinVoice && onLeaveVoice && onToggleVoiceMute && onToggleVoiceDeafen && (
             <div
               data-comms-panel="true"
               className={`pointer-events-auto mb-2 flex max-h-[55dvh] w-full max-w-xs flex-col overflow-hidden rounded-2xl border p-3 shadow-xl sm:max-w-sm ${
@@ -1379,7 +1488,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 <span className="font-display text-xs font-bold">Room Comms</span>
                 <button
                   type="button"
-                  onClick={() => setChatOpen(false)}
+                  onClick={() => setActiveDrawer('none')}
                   aria-label="Close room chat"
                   className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
                 >
@@ -1401,7 +1510,90 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
           )}
 
-          {/* Bottom Row: Minimap + Comms Triggers + Skill & Dash Action Controls */}
+          {/* Floating Multiplayer Wager / M-Pesa Drawer */}
+          {mode === 'multiplayer' &&
+            activeDrawer === 'wager' &&
+            room &&
+            room.settings.wager.enabled &&
+            onSubmitMpesaClaim &&
+            onTriggerStkPush &&
+            onSubmitSideBet && (
+              <div
+                data-comms-panel="true"
+                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[60dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-xl ${
+                  isDark
+                    ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                    : 'border-slate-200 bg-white/95 text-slate-900'
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold">
+                    <Banknote className="h-4 w-4 text-amber-500" />
+                    M-Pesa Spots & Side Bets
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close bets drawer"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <WagerPanel
+                  room={room}
+                  localPlayerId={localPlayerId}
+                  mpesaFeedback={mpesaFeedback}
+                  onSubmitMpesaClaim={onSubmitMpesaClaim}
+                  onTriggerStkPush={onTriggerStkPush}
+                  onSubmitSideBet={onSubmitSideBet}
+                />
+              </div>
+            )}
+
+          {/* Floating Multiplayer Admin Controls Drawer */}
+          {mode === 'multiplayer' &&
+            activeDrawer === 'admin' &&
+            isAdmin &&
+            room &&
+            onAdminCommand &&
+            onReviewMpesaClaim &&
+            onReviewSideBet &&
+            onHostSeedStake && (
+              <div
+                data-comms-panel="true"
+                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[62dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-xl ${
+                  isDark
+                    ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                    : 'border-slate-200 bg-white/95 text-slate-900'
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-amber-500">
+                    <Crown className="h-4 w-4" />
+                    Live Admin Controls
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close admin controls"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <AdminConsole
+                  compact
+                  room={room}
+                  onAdminCommand={onAdminCommand}
+                  onReviewMpesaClaim={onReviewMpesaClaim}
+                  onReviewSideBet={onReviewSideBet}
+                  onHostSeedStake={onHostSeedStake}
+                />
+              </div>
+            )}
+
+          {/* Bottom Row: Minimap + Comms/Bets/Admin Triggers + Skill & Dash Action Controls */}
           <div className="flex items-end justify-between gap-2 sm:gap-3">
             <div className="flex items-end gap-2">
               <div
@@ -1416,10 +1608,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 <div className="pointer-events-auto flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setChatOpen((o) => !o)}
+                    onClick={() => setActiveDrawer((d) => (d === 'comms' ? 'none' : 'comms'))}
                     aria-label="Toggle room chat and voice"
                     className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
-                      chatOpen
+                      activeDrawer === 'comms'
                         ? 'border-blue-600 bg-blue-600 text-white'
                         : isDark
                         ? 'border-slate-700 bg-slate-900/92 text-slate-100 hover:bg-slate-800'
@@ -1457,6 +1649,48 @@ export const GameArena: React.FC<GameArenaProps> = ({
                         <MicOff className="h-4 w-4" />
                       ) : (
                         <Mic className="h-4 w-4" />
+                      )}
+                    </button>
+                  )}
+
+                  {room?.settings.wager.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer((d) => (d === 'wager' ? 'none' : 'wager'))}
+                      aria-label="Open M-Pesa and side bets"
+                      className={`flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                        activeDrawer === 'wager'
+                          ? 'border-amber-500 bg-amber-500 text-slate-950'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-900/92 text-amber-400 hover:bg-slate-800'
+                          : 'border-slate-200 bg-white/94 text-amber-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Banknote className="h-4 w-4" />
+                    </button>
+                  )}
+
+                  {isAdmin && room && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer((d) => (d === 'admin' ? 'none' : 'admin'))}
+                      aria-label="Open Admin controls"
+                      className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                        activeDrawer === 'admin'
+                          ? 'border-amber-500 bg-amber-500 text-slate-950'
+                          : isDark
+                          ? 'border-slate-700 bg-slate-900/92 text-amber-400 hover:bg-slate-800'
+                          : 'border-slate-200 bg-white/94 text-amber-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Crown className="h-4 w-4" />
+                      {room.wagerState.claims.filter((c) => c.status === 'pending').length +
+                        room.wagerState.sideBets.filter((b) => b.status === 'pending').length >
+                        0 && (
+                        <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-600 px-1 font-mono-num text-[10px] font-bold text-white">
+                          {room.wagerState.claims.filter((c) => c.status === 'pending').length +
+                            room.wagerState.sideBets.filter((b) => b.status === 'pending').length}
+                        </span>
                       )}
                     </button>
                   )}

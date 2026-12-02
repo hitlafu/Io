@@ -132,8 +132,16 @@ interface HudState {
   toasts: Array<{ id: string; text: string; color: string }>;
 }
 
+interface NetSample {
+  recvMs: number;
+  x: number;
+  y: number;
+  angle: number;
+}
+
 interface InterpPlayer {
   snapshot: PlayerSnapshot;
+  samples: NetSample[];
   renderX: number;
   renderY: number;
   renderAngle: number;
@@ -144,6 +152,13 @@ function lerpAngle(a: number, b: number, t: number): number {
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
   return a + diff * t;
+}
+
+function normalizeAng(a: number): number {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
 }
 
 export const GameArena: React.FC<GameArenaProps> = ({
@@ -193,9 +208,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const settingsRef = useRef(settings);
   const pausedRef = useRef(paused);
+  const pingMsRef = useRef(pingMs ?? 60);
 
   settingsRef.current = settings;
   pausedRef.current = paused;
+  if (typeof pingMs === 'number' && Number.isFinite(pingMs)) {
+    pingMsRef.current = pingMs;
+  }
 
   const activeSkin = getSkinById(skinId);
 
@@ -297,6 +316,15 @@ export const GameArena: React.FC<GameArenaProps> = ({
     let mpSpeedMode: SpeedMode = speedMode;
     let lastProcessedMpTick = -1;
     let lastTickPerfMs = performance.now();
+    let avgTickIntervalMs = 33;
+    let tickJitterMs = 8;
+    const localPred = {
+      initialized: false,
+      x: 0,
+      y: 0,
+      angle: 0,
+      wasAlive: false,
+    };
     let matchStartMs = performance.now();
     let matchEndedEmitted = false;
     let lastHudSyncMs = 0;
@@ -357,9 +385,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
       if (initialWorld.territoryRle) {
         decodeRle(initialWorld.territoryRle, mpTerritory);
       }
+      const initNow = performance.now();
       for (const p of initialWorld.players) {
         mpInterp.set(p.id, {
           snapshot: p,
+          samples: [{ recvMs: initNow, x: p.x, y: p.y, angle: p.angle }],
           renderX: p.x,
           renderY: p.y,
           renderAngle: p.angle,
@@ -367,6 +397,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
         if (p.id === localPlayerId) {
           renderer.camX = p.x;
           renderer.camY = p.y;
+          localPred.initialized = true;
+          localPred.x = p.x;
+          localPred.y = p.y;
+          localPred.angle = p.angle;
+          localPred.wasAlive = p.alive;
         }
       }
       lastProcessedMpTick = initialWorld.tick;
@@ -383,10 +418,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
     }
 
     const resizeCanvas = () => {
-      const dpr = Math.min(
-        window.devicePixelRatio || 1,
-        settingsRef.current.graphicsQuality === 'high' ? 2 : 1.25
-      );
+      const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window;
+      const maxDpr = settingsRef.current.graphicsQuality === 'high' ? (coarsePointer ? 1.5 : 2) : 1.2;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       const w = window.innerWidth;
       const h = window.innerHeight;
       canvas.width = Math.floor(w * dpr);
@@ -707,6 +741,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
       for (const netTick of ticks) {
         if (netTick.tick < lastProcessedMpTick) continue;
         if (netTick.tick === lastProcessedMpTick && !netTick.pausedByAdmin) continue;
+        const deltaMs = frameNowMs - lastTickPerfMs;
+        if (deltaMs > 5 && deltaMs < 180) {
+          avgTickIntervalMs = avgTickIntervalMs * 0.85 + deltaMs * 0.15;
+          const jitter = Math.abs(deltaMs - avgTickIntervalMs);
+          tickJitterMs = tickJitterMs * 0.85 + jitter * 0.15;
+        }
         lastProcessedMpTick = netTick.tick;
         lastTickPerfMs = frameNowMs;
         latestApplied = netTick;
@@ -767,12 +807,29 @@ export const GameArena: React.FC<GameArenaProps> = ({
       const seenIds = new Set<string>();
       for (const p of latestApplied.players) {
         seenIds.add(p.id);
+        const sample: NetSample = { recvMs: frameNowMs, x: p.x, y: p.y, angle: p.angle };
         const existing = mpInterp.get(p.id);
         if (existing) {
           existing.snapshot = p;
+          const prevSample = existing.samples[existing.samples.length - 1];
+          if (
+            !prevSample ||
+            Math.hypot(p.x - prevSample.x, p.y - prevSample.y) > 150
+          ) {
+            existing.samples = [sample];
+            existing.renderX = p.x;
+            existing.renderY = p.y;
+            existing.renderAngle = p.angle;
+          } else {
+            existing.samples.push(sample);
+            if (existing.samples.length > 8) {
+              existing.samples.shift();
+            }
+          }
         } else {
           mpInterp.set(p.id, {
             snapshot: p,
+            samples: [sample],
             renderX: p.x,
             renderY: p.y,
             renderAngle: p.angle,
@@ -979,16 +1036,16 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
         if (onSendInput && !pausedRef.current) {
           const powerPending = inp.powerTriggerPending;
-          const canSendNormal = nowMs - lastNetSendMs >= 38;
+          const canSendNormal = nowMs - lastNetSendMs >= 32;
           if (powerPending || canSendNormal) {
             const angleChanged =
               desiredAngle !== null &&
-              (lastSentAngle === null || Math.abs(desiredAngle - lastSentAngle) > 0.03);
+              (lastSentAngle === null || Math.abs(desiredAngle - lastSentAngle) > 0.02);
             if (
               powerPending ||
               angleChanged ||
               boostActive !== lastSentBoost ||
-              nowMs - lastNetSendMs >= 140
+              nowMs - lastNetSendMs >= 110
             ) {
               lastNetSendMs = nowMs;
               if (desiredAngle !== null) {
@@ -1002,41 +1059,159 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
 
         const baseSpeed = mpSpeedMode === 'turbo' ? 275 : 220;
-        const interpFactor = 1 - Math.exp(-20 * dt);
-        const packetAgeSec = Math.min(0.14, Math.max(0, (nowMs - lastTickPerfMs) / 1000));
+        const turnSpeed = 9.2;
+        const interpDelayMs = Math.max(42, Math.min(110, avgTickIntervalMs + tickJitterMs * 1.5 + 12));
+        const renderTimeMs = nowMs - interpDelayMs;
+        const halfRttSec = Math.min(0.11, Math.max(0.015, (pingMsRef.current || 60) / 2000));
+        const isPlayableWorld = (wx: number, wy: number) => {
+          const gx = Math.floor(wx / mpCellSize);
+          const gy = Math.floor(wy / mpCellSize);
+          if (gx < 1 || gx >= mpGridW - 1 || gy < 1 || gy >= mpGridH - 1) return false;
+          return mpTerritory![gy * mpGridW + gx] !== VOID_CELL;
+        };
+
+        const computeSpeedMult = (s: PlayerSnapshot, boosting: boolean) => {
+          let speedMult = 1;
+          if (s.kills >= 2) speedMult *= 1.08;
+          if (boosting) speedMult *= 1.45;
+          if (s.powerActive > 0) {
+            if (s.powerId === 'turbo_dash') speedMult = Math.max(speedMult, 1.88);
+            else if (
+              s.powerId === 'phase_shield' ||
+              s.powerId === 'magnet_claim' ||
+              s.powerId === 'frost_freeze'
+            ) {
+              speedMult = Math.max(speedMult, 1.38);
+            }
+          }
+          if (s.slowedTimer > 0) speedMult *= 0.56;
+          return speedMult;
+        };
+
         renderPlayers = [];
         for (const entry of mpInterp.values()) {
           const s = entry.snapshot;
-          let targetX = s.x;
-          let targetY = s.y;
-          if (s.alive && !mpPausedByAdmin) {
-            let speedMult = 1;
-            if (s.kills >= 2) speedMult *= 1.08;
-            if (s.isBoosting) speedMult *= 1.45;
-            if (s.powerActive > 0) {
-              if (s.powerId === 'turbo_dash') speedMult = Math.max(speedMult, 1.88);
-              else if (
-                s.powerId === 'phase_shield' ||
-                s.powerId === 'magnet_claim' ||
-                s.powerId === 'frost_freeze'
-              ) {
-                speedMult = Math.max(speedMult, 1.38);
-              }
+
+          // Local Player: 0ms Client-Side Prediction + Smooth Authoritative Reconciliation
+          if (s.id === localPlayerId) {
+            const speedMult = computeSpeedMult(s, s.isBoosting || (boostActive && s.boostEnergy > 4));
+            const speed = baseSpeed * speedMult;
+            const packetAgeSec = Math.min(0.12, Math.max(0, (nowMs - lastTickPerfMs) / 1000));
+            const authLead = s.alive && !mpPausedByAdmin ? speed * Math.min(0.14, packetAgeSec + halfRttSec) : 0;
+            const authX = s.x + Math.cos(s.angle) * authLead;
+            const authY = s.y + Math.sin(s.angle) * authLead;
+
+            if (!localPred.initialized || (s.alive && !localPred.wasAlive)) {
+              localPred.initialized = true;
+              localPred.x = authX;
+              localPred.y = authY;
+              localPred.angle = s.angle;
             }
-            if (s.slowedTimer > 0) speedMult *= 0.56;
-            const projDist = Math.min(34, baseSpeed * speedMult * packetAgeSec);
-            targetX += Math.cos(s.angle) * projDist;
-            targetY += Math.sin(s.angle) * projDist;
+            localPred.wasAlive = s.alive;
+
+            if (s.alive && !mpPausedByAdmin && !pausedRef.current) {
+              if (desiredAngle !== null) {
+                const diff = normalizeAng(desiredAngle - localPred.angle);
+                const maxTurn = turnSpeed * dt;
+                localPred.angle =
+                  Math.abs(diff) <= maxTurn
+                    ? desiredAngle
+                    : normalizeAng(localPred.angle + Math.sign(diff) * maxTurn);
+              }
+              const stepDist = speed * dt;
+              const nx = localPred.x + Math.cos(localPred.angle) * stepDist;
+              const ny = localPred.y + Math.sin(localPred.angle) * stepDist;
+              if (isPlayableWorld(nx, ny)) {
+                localPred.x = nx;
+                localPred.y = ny;
+              } else if (isPlayableWorld(nx, localPred.y)) {
+                localPred.x = nx;
+              } else if (isPlayableWorld(localPred.x, ny)) {
+                localPred.y = ny;
+              }
+
+              const drift = Math.hypot(authX - localPred.x, authY - localPred.y);
+              if (drift > 135) {
+                localPred.x = authX;
+                localPred.y = authY;
+                localPred.angle = s.angle;
+              } else if (drift > 5) {
+                const blend = 1 - Math.exp(-(drift > 45 ? 11 : 5.5) * dt);
+                localPred.x += (authX - localPred.x) * blend;
+                localPred.y += (authY - localPred.y) * blend;
+              }
+              if (desiredAngle === null) {
+                localPred.angle = lerpAngle(localPred.angle, s.angle, 1 - Math.exp(-8 * dt));
+              }
+            } else {
+              localPred.x = s.x;
+              localPred.y = s.y;
+              localPred.angle = s.angle;
+            }
+
+            entry.renderX = localPred.x;
+            entry.renderY = localPred.y;
+            entry.renderAngle = localPred.angle;
+            const predTrail =
+              s.alive && s.trail.length > 0
+                ? [...s.trail, { x: localPred.x, y: localPred.y }]
+                : s.trail;
+            renderPlayers.push({
+              ...s,
+              x: localPred.x,
+              y: localPred.y,
+              angle: localPred.angle,
+              trail: predTrail,
+            });
+            continue;
           }
 
-          if (Math.hypot(targetX - entry.renderX, targetY - entry.renderY) > 165) {
+          // Remote Players: Smooth Timestamped Snapshot Interpolation Buffer
+          const samples = entry.samples;
+          let targetX = s.x;
+          let targetY = s.y;
+          let targetAng = s.angle;
+
+          if (samples.length >= 2) {
+            if (renderTimeMs <= samples[0].recvMs) {
+              targetX = samples[0].x;
+              targetY = samples[0].y;
+              targetAng = samples[0].angle;
+            } else if (renderTimeMs >= samples[samples.length - 1].recvMs) {
+              const last = samples[samples.length - 1];
+              const extrapSec = s.alive && !mpPausedByAdmin
+                ? Math.min(0.045, (renderTimeMs - last.recvMs) / 1000)
+                : 0;
+              const speed = baseSpeed * computeSpeedMult(s, s.isBoosting);
+              targetX = last.x + Math.cos(last.angle) * speed * extrapSec;
+              targetY = last.y + Math.sin(last.angle) * speed * extrapSec;
+              targetAng = last.angle;
+            } else {
+              for (let i = 0; i < samples.length - 1; i++) {
+                const a = samples[i];
+                const b = samples[i + 1];
+                if (renderTimeMs >= a.recvMs && renderTimeMs <= b.recvMs) {
+                  const span = Math.max(1, b.recvMs - a.recvMs);
+                  const t = (renderTimeMs - a.recvMs) / span;
+                  targetX = a.x + (b.x - a.x) * t;
+                  targetY = a.y + (b.y - a.y) * t;
+                  targetAng = lerpAngle(a.angle, b.angle, t);
+                  break;
+                }
+              }
+            }
+          }
+
+          if (Math.hypot(targetX - entry.renderX, targetY - entry.renderY) > 150) {
             entry.renderX = targetX;
             entry.renderY = targetY;
+            entry.renderAngle = targetAng;
           } else {
-            entry.renderX += (targetX - entry.renderX) * interpFactor;
-            entry.renderY += (targetY - entry.renderY) * interpFactor;
+            const smooth = 1 - Math.exp(-26 * dt);
+            entry.renderX += (targetX - entry.renderX) * smooth;
+            entry.renderY += (targetY - entry.renderY) * smooth;
+            entry.renderAngle = lerpAngle(entry.renderAngle, targetAng, smooth);
           }
-          entry.renderAngle = lerpAngle(entry.renderAngle, s.angle, interpFactor);
           renderPlayers.push({
             ...s,
             x: entry.renderX,
@@ -1295,7 +1470,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   return (
     <div
-      className="touch-arena relative h-dvh w-screen overflow-hidden select-none"
+      className="touch-arena relative h-dvh w-full overflow-hidden select-none"
       onTouchStart={(e) => {
         if ((e.target as HTMLElement).closest('[data-comms-panel="true"]')) return;
         handleTouchStart(e);
@@ -1314,11 +1489,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
       {mode !== 'demo' && (
         <div className="pt-safe pb-safe pointer-events-none absolute inset-0 flex flex-col justify-between px-2.5 sm:px-5">
-          <div className="flex items-start justify-between gap-2 sm:gap-3">
+          <div className="flex items-start justify-between gap-1.5 sm:gap-3">
             {/* Top-Left: Top Players Card & Boost Bar */}
-            <div className="flex flex-col gap-1.5">
-              <div className="w-44 rounded-2xl border border-violet-300/25 bg-[#150838]/88 px-3 py-2.5 text-white shadow-lg backdrop-blur-sm sm:w-56">
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-violet-200/80">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <div className="w-36 rounded-2xl border border-violet-300/25 bg-[#150838]/88 px-2.5 py-2 text-white shadow-lg backdrop-blur-sm sm:w-56 sm:px-3 sm:py-2.5">
+                <div className="mb-1 flex items-center justify-between text-[10px] font-bold text-violet-200/80 sm:mb-1.5 sm:text-[11px]">
                   <span>Top Players</span>
                   {mode === 'multiplayer' && typeof pingMs === 'number' && (
                     <span className="font-mono-num text-emerald-400">{pingMs}ms</span>
@@ -1436,16 +1611,16 @@ export const GameArena: React.FC<GameArenaProps> = ({
             </div>
 
             {/* Top-Right: Crown Your Territory % Card + Sound/Pause */}
-            <div className="flex flex-col items-end gap-2">
-              <div className="rounded-2xl border border-amber-300/30 bg-[#150838]/88 px-3.5 py-2 text-right text-white shadow-lg backdrop-blur-sm">
-                <div className="flex items-center justify-end gap-1.5 text-[11px] font-bold text-amber-300">
-                  <Crown className="h-3.5 w-3.5 fill-amber-400" />
+            <div className="flex shrink-0 flex-col items-end gap-1.5 sm:gap-2">
+              <div className="rounded-2xl border border-amber-300/30 bg-[#150838]/88 px-2.5 py-1.5 text-right text-white shadow-lg backdrop-blur-sm sm:px-3.5 sm:py-2">
+                <div className="flex items-center justify-end gap-1 text-[10px] font-bold text-amber-300 sm:gap-1.5 sm:text-[11px]">
+                  <Crown className="h-3 w-3 fill-amber-400 sm:h-3.5 sm:w-3.5" />
                   <span>Your Territory</span>
                 </div>
-                <div className="font-display text-2xl font-extrabold tracking-tight text-white font-mono-num sm:text-3xl">
+                <div className="font-display text-xl font-extrabold tracking-tight text-white font-mono-num sm:text-3xl">
                   {hud.territoryPct.toFixed(1)}%
                 </div>
-                <div className="flex items-center justify-end gap-2 text-[11px] font-semibold text-violet-200/80 font-mono-num">
+                <div className="flex items-center justify-end gap-1.5 text-[10px] font-semibold text-violet-200/80 font-mono-num sm:gap-2 sm:text-[11px]">
                   <span>{hud.score.toLocaleString()} pts</span>
                   <span>·</span>
                   <span>{hud.kills} cuts</span>
@@ -1639,19 +1814,19 @@ export const GameArena: React.FC<GameArenaProps> = ({
             )}
 
           {/* Bottom Row: Minimap + Comms/Bets/Admin Triggers + Glowing Skill & Dash Buttons */}
-          <div className="flex items-end justify-between gap-2 sm:gap-3">
-            <div className="flex items-end gap-2">
+          <div className="flex w-full items-end justify-between gap-1.5 sm:gap-3">
+            <div className="flex items-end gap-1.5 sm:gap-2">
               <div className="overflow-hidden rounded-2xl border-2 border-violet-300/30 bg-[#150838]/90 shadow-lg">
-                <canvas ref={minimapRef} width={104} height={104} className="block h-[68px] w-[68px] sm:h-[96px] sm:w-[96px]" />
+                <canvas ref={minimapRef} width={104} height={104} className="block h-[62px] w-[62px] sm:h-[96px] sm:w-[96px]" />
               </div>
 
               {mode === 'multiplayer' && voice && (
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto grid grid-cols-2 gap-1 sm:flex sm:items-center sm:gap-1.5">
                   <button
                     type="button"
                     onClick={() => setActiveDrawer((d) => (d === 'comms' ? 'none' : 'comms'))}
                     aria-label="Toggle room chat and voice"
-                    className={`relative flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
+                    className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
                       activeDrawer === 'comms'
                         ? 'border-sky-400 bg-sky-500 text-white'
                         : 'border-violet-300/25 bg-[#150838]/90 text-white hover:bg-[#261160]'
@@ -1674,7 +1849,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                         else onToggleVoiceMute();
                       }}
                       aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute mic' : 'Mute mic'}
-                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
+                      className={`flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
                         voice.joined
                           ? voice.muted
                             ? 'border-red-400 bg-red-600 text-white'
@@ -1695,7 +1870,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                       type="button"
                       onClick={() => setActiveDrawer((d) => (d === 'wager' ? 'none' : 'wager'))}
                       aria-label="Open M-Pesa and side bets"
-                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
+                      className={`flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
                         activeDrawer === 'wager'
                           ? 'border-amber-400 bg-amber-400 text-slate-950'
                           : 'border-violet-300/25 bg-[#150838]/90 text-amber-300 hover:bg-[#261160]'
@@ -1710,7 +1885,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                       type="button"
                       onClick={() => setActiveDrawer((d) => (d === 'admin' ? 'none' : 'admin'))}
                       aria-label="Open Admin controls"
-                      className={`relative flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
+                      className={`relative flex h-9 w-9 items-center justify-center rounded-xl border shadow-md transition-colors sm:h-11 sm:w-11 sm:rounded-2xl ${
                         activeDrawer === 'admin'
                           ? 'border-amber-400 bg-amber-400 text-slate-950'
                           : 'border-violet-300/25 bg-[#150838]/90 text-amber-300 hover:bg-[#261160]'
@@ -1731,7 +1906,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               )}
             </div>
 
-            <div className="pointer-events-auto flex items-end gap-2.5">
+            <div className="pointer-events-auto flex shrink-0 items-end gap-1.5 sm:gap-2.5">
               {/* Skin Active Power Button */}
               <button
                 type="button"
@@ -1746,7 +1921,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     inputRef.current.powerTriggerPending = true;
                   }
                 }}
-                className={`relative flex h-14 min-w-[74px] flex-col items-center justify-center rounded-2xl border-2 px-3 font-display text-xs font-extrabold shadow-lg transition-transform active:scale-95 disabled:opacity-60 sm:h-16 sm:min-w-[84px] ${
+                className={`relative flex h-12 min-w-[66px] flex-col items-center justify-center rounded-2xl border-2 px-2 font-display text-[11px] font-extrabold shadow-lg transition-transform active:scale-95 disabled:opacity-60 sm:h-16 sm:min-w-[84px] sm:px-3 sm:text-xs ${
                   hud.powerActive > 0
                     ? 'border-white text-white'
                     : powerReady
@@ -1762,9 +1937,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     : undefined
                 }
               >
-                <Sparkles className="h-4 w-4" style={!hud.powerActive && powerReady ? { color: activeSkin.fill } : undefined} />
-                <span className="mt-0.5 max-w-[82px] truncate whitespace-nowrap text-[11px]">{activeSkin.powerName}</span>
-                <span className="font-mono-num text-[10px] opacity-85">
+                <Sparkles className="h-3.5 w-3.5 sm:h-4 sm:w-4" style={!hud.powerActive && powerReady ? { color: activeSkin.fill } : undefined} />
+                <span className="mt-0.5 max-w-[66px] truncate whitespace-nowrap text-[10px] sm:max-w-[82px] sm:text-[11px]">{activeSkin.powerName}</span>
+                <span className="font-mono-num text-[9px] opacity-85 sm:text-[10px]">
                   {hud.powerActive > 0
                     ? `${hud.powerActive.toFixed(1)}s`
                     : powerReady
@@ -1801,13 +1976,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   inputRef.current.touchBoost = false;
                 }}
                 aria-label="Dash boost"
-                className={`flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 font-display text-[11px] font-extrabold text-white transition-transform active:scale-95 sm:h-18 sm:w-18 ${
+                className={`flex h-14 w-14 flex-col items-center justify-center rounded-full border-2 font-display text-[10px] font-extrabold text-white transition-transform active:scale-95 sm:h-18 sm:w-18 sm:text-[11px] ${
                   hud.isBoosting
                     ? 'border-amber-200 bg-gradient-to-b from-amber-300 to-orange-500 shadow-[0_0_24px_rgba(251,191,36,0.75)]'
                     : 'border-sky-200/70 bg-gradient-to-b from-cyan-400 to-blue-600 shadow-[0_0_20px_rgba(56,189,248,0.55)]'
                 }`}
               >
-                <Zap className="h-6 w-6 fill-current" />
+                <Zap className="h-5 w-5 fill-current sm:h-6 sm:w-6" />
                 <span>Dash</span>
               </button>
             </div>

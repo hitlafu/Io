@@ -994,6 +994,7 @@ export class TerritoryEngine {
 
     return {
       tick: this.tickCount,
+      serverMs: Date.now(),
       mapId: this.mapId,
       arenaShape: this.arenaShape,
       shapeSeed: this.shapeSeed,

@@ -454,7 +454,7 @@ export default function App() {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
           }
-        }, 4000);
+        }, 2000);
         resolve(ws);
       };
 
@@ -1062,7 +1062,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden">
+    <div className="relative h-dvh w-full overflow-hidden">
       {/* Loading Screen */}
       {screen === 'LOADING' && (
         <LoadingScreen
@@ -1102,10 +1102,10 @@ export default function App() {
 
       {/* Title / Home Screen (Color.io Cosmic Arcade Layout) */}
       {screen === 'TITLE' && (
-        <div className="scroll-touch pt-safe pb-safe relative z-10 flex h-dvh w-full flex-col overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between gap-4 px-4 py-3.5 sm:px-6 sm:py-5">
+        <div className="scroll-touch pt-safe pb-safe relative z-10 flex h-dvh w-full flex-col overflow-x-hidden overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-start gap-3 px-3 py-2.5 sm:px-6 sm:py-4 lg:justify-between lg:gap-4">
             {/* Top Bar: Player Level/XP Pill + Coins/Best + Chrome Install App + Settings */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex w-full min-w-0 items-center justify-between gap-2">
               {/* Clickable Profile Pill */}
               <button
                 type="button"
@@ -1113,28 +1113,28 @@ export default function App() {
                   soundEngine.playUiClick();
                   setOpenModal('profile');
                 }}
-                className="flex min-w-0 items-center gap-2.5 rounded-2xl border border-violet-300/25 bg-[#190B3D]/90 px-3 py-1.5 text-left text-white shadow-lg backdrop-blur-md transition-colors hover:border-amber-300/45 hover:bg-[#231052]"
+                className="flex min-w-0 items-center gap-2 rounded-2xl border border-violet-300/25 bg-[#190B3D]/90 px-2.5 py-1.5 text-left text-white shadow-lg backdrop-blur-md transition-colors hover:border-amber-300/45 hover:bg-[#231052] sm:gap-2.5 sm:px-3"
               >
                 <div className="relative shrink-0">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-400 bg-[#2C1469]">
-                    <SkinAvatarSvg skinId={profile.skinId} size={26} />
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-400 bg-[#2C1469] sm:h-10 sm:w-10">
+                    <SkinAvatarSvg skinId={profile.skinId} size={24} />
                   </div>
-                  <span className="absolute -top-1.5 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-slate-950">
+                  <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-slate-950">
                     <Crown className="h-2.5 w-2.5 fill-current" />
                   </span>
                 </div>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <span className="text-xs leading-none">{selectedCountry.flag}</span>
-                    <span className="max-w-[115px] truncate font-display text-sm font-extrabold text-white">
+                    <span className="max-w-[84px] truncate font-display text-xs font-extrabold text-white sm:max-w-[120px] sm:text-sm">
                       {profile.name || 'Player'}
                     </span>
-                    <span className="rounded-md bg-amber-400/20 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-300">
+                    <span className="shrink-0 rounded-md bg-amber-400/20 px-1.5 py-0.5 font-mono-num text-[10px] font-extrabold text-amber-300">
                       Lv.{xpProgress.level}
                     </span>
                   </div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#09031C]">
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[#09031C] sm:w-20">
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-400"
                         style={{ width: `${xpProgress.pct}%` }}
@@ -1148,21 +1148,21 @@ export default function App() {
               </button>
 
               {/* Right Utility Cluster: Coins + Best % + Install App + Online + Settings */}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     soundEngine.playUiClick();
                     setOpenModal('profile');
                   }}
-                  className="hidden h-10 items-center gap-2 rounded-xl border border-violet-300/25 bg-[#190B3D]/90 px-3 text-xs font-extrabold text-white shadow-md backdrop-blur-md sm:inline-flex"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-violet-300/25 bg-[#190B3D]/90 px-2.5 text-[11px] font-extrabold text-white shadow-md backdrop-blur-md sm:h-10 sm:gap-2 sm:px-3 sm:text-xs"
                 >
-                  <Coins className="h-4 w-4 text-amber-400" />
+                  <Coins className="h-3.5 w-3.5 shrink-0 text-amber-400 sm:h-4 sm:w-4" />
                   <span className="font-mono-num text-amber-300">
                     {activeStats.coins.toLocaleString()}
                   </span>
-                  <span className="text-violet-400/60">|</span>
-                  <span className="font-mono-num text-cyan-300">
+                  <span className="hidden text-violet-400/60 sm:inline">|</span>
+                  <span className="hidden font-mono-num text-cyan-300 sm:inline">
                     Best {activeStats.bestPct.toFixed(1)}%
                   </span>
                 </button>
@@ -1171,7 +1171,7 @@ export default function App() {
 
                 <span
                   title={isOnline ? 'Online' : 'Offline Solo Ready'}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-violet-300/20 bg-[#190B3D]/90 px-2.5 text-[11px] font-bold text-white"
+                  className="hidden h-10 items-center gap-1.5 rounded-xl border border-violet-300/20 bg-[#190B3D]/90 px-2.5 text-[11px] font-bold text-white sm:inline-flex"
                 >
                   {isOnline ? (
                     <Wifi className="h-3.5 w-3.5 text-emerald-400" />
@@ -1190,7 +1190,7 @@ export default function App() {
                     setOpenModal('settings');
                   }}
                   aria-label="Settings"
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-violet-300/25 bg-[#190B3D]/90 text-white shadow-md transition-colors hover:bg-[#2A1365]"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-violet-300/25 bg-[#190B3D]/90 text-white shadow-md transition-colors hover:bg-[#2A1365] sm:h-10 sm:w-10"
                 >
                   <Settings className="h-4 w-4 text-violet-200" />
                 </button>
@@ -1198,17 +1198,17 @@ export default function App() {
             </div>
 
             {/* Center Focal Hero Grid */}
-            <div className="my-auto grid w-full items-center gap-5 lg:grid-cols-12 lg:gap-8">
-              {/* Left Hero Card: Active 3D Planet Showcase & Fighter Skin */}
+            <div className="grid w-full min-w-0 grid-cols-1 items-center gap-3.5 lg:my-auto lg:grid-cols-12 lg:gap-8">
+              {/* Planet Showcase & Fighter Skin Card (Second on Mobile so Play Actions stay front-and-center) */}
               <motion.div
                 initial={reducedMotion ? undefined : { opacity: 0, x: -12 }}
                 animate={reducedMotion ? undefined : { opacity: 1, x: 0 }}
                 transition={{ duration: 0.3 }}
-                className="flex flex-col justify-between gap-4 rounded-3xl border border-violet-300/25 bg-[#16093A]/85 p-5 text-white shadow-2xl backdrop-blur-md lg:col-span-6"
+                className="order-2 flex w-full min-w-0 flex-col justify-between gap-3 rounded-3xl border border-violet-300/25 bg-[#16093A]/85 p-3.5 text-white shadow-2xl backdrop-blur-md sm:gap-4 sm:p-5 lg:order-1 lg:col-span-6"
               >
-                {/* Brand Emblem on Left Top for mobile/desktop symmetry */}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
+                {/* Active Planet Row */}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <span
                       className="h-3 w-3 shrink-0 rounded-full shadow-[0_0_10px_currentColor]"
                       style={{
@@ -1216,14 +1216,14 @@ export default function App() {
                         color: activeMap.planetVisual.atmosphere,
                       }}
                     />
-                    <span className="font-display text-sm font-extrabold text-white">
+                    <span className="truncate font-display text-sm font-extrabold text-white">
                       {activeMap.planetName}
                     </span>
-                    <span className="text-xs font-semibold text-violet-200/75">
+                    <span className="hidden truncate text-xs font-semibold text-violet-200/75 sm:inline">
                       · {activeMap.planetType}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
                       onClick={() => stepSoloPlanet(-1)}
@@ -1254,7 +1254,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <p className="text-xs leading-relaxed text-violet-100/85">
+                <p className="line-clamp-2 text-xs leading-relaxed text-violet-100/85">
                   {activeMap.planetDescription}{' '}
                   <span className="font-mono-num text-cyan-300">
                     ({activeMap.planetGravity} · {activeMap.planetTemp})
@@ -1262,16 +1262,16 @@ export default function App() {
                 </p>
 
                 {/* Active Fighter Skin & Power Card */}
-                <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/12 bg-[#0E052A]/85 p-3">
-                  <div className="flex min-w-0 items-center gap-3">
+                <div className="flex min-w-0 items-center justify-between gap-2.5 rounded-2xl border border-white/12 bg-[#0E052A]/85 p-2.5 sm:gap-3 sm:p-3">
+                  <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
                     <div
-                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/20"
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-white/20 sm:h-12 sm:w-12"
                       style={{ backgroundColor: `${activeSkin.fill}28` }}
                     >
-                      <SkinAvatarSvg skinId={rankedSkinId} size={34} />
+                      <SkinAvatarSvg skinId={rankedSkinId} size={30} />
                     </div>
                     <div className="min-w-0">
-                      <div className="truncate font-display text-sm font-extrabold text-white">
+                      <div className="truncate font-display text-xs font-extrabold text-white sm:text-sm">
                         {activeSkin.name} · Tier {activeSkin.powerTier}
                       </div>
                       <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
@@ -1287,7 +1287,7 @@ export default function App() {
                       setSkinsModalMode('ranked');
                       setOpenModal('skins');
                     }}
-                    className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-violet-300/30 bg-violet-600/40 px-3 text-xs font-bold text-white transition-colors hover:bg-violet-500/60"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-violet-300/30 bg-violet-600/40 px-2.5 text-xs font-bold text-white transition-colors hover:bg-violet-500/60 sm:h-10 sm:px-3"
                   >
                     <Palette className="h-3.5 w-3.5 text-amber-300" />
                     <span>Skills Shop</span>
@@ -1295,8 +1295,8 @@ export default function App() {
                 </div>
 
                 {/* Compact Solo Arena Options Strip */}
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex h-10 rounded-xl border border-white/12 bg-[#0E052A]/85 p-1">
+                <div className="grid min-w-0 grid-cols-2 gap-2">
+                  <div className="flex h-9 min-w-0 rounded-xl border border-white/12 bg-[#0E052A]/85 p-1 sm:h-10">
                     {(['compact', 'standard', 'grand'] as ArenaSize[]).map((sz) => (
                       <button
                         key={sz}
@@ -1305,7 +1305,7 @@ export default function App() {
                           soundEngine.playUiClick();
                           setSoloSize(sz);
                         }}
-                        className={`flex-1 rounded-lg text-[11px] font-bold transition-colors ${
+                        className={`flex-1 truncate rounded-lg px-1 text-[11px] font-bold transition-colors ${
                           soloSize === sz
                             ? 'bg-violet-500 text-white'
                             : 'text-violet-200/70 hover:text-white'
@@ -1315,7 +1315,7 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="flex h-10 rounded-xl border border-white/12 bg-[#0E052A]/85 p-1">
+                  <div className="flex h-9 min-w-0 rounded-xl border border-white/12 bg-[#0E052A]/85 p-1 sm:h-10">
                     {(['endless', 'timed'] as MatchMode[]).map((m) => (
                       <button
                         key={m}
@@ -1324,7 +1324,7 @@ export default function App() {
                           soundEngine.playUiClick();
                           setSoloMode(m);
                         }}
-                        className={`flex-1 rounded-lg text-[11px] font-bold transition-colors ${
+                        className={`flex-1 truncate rounded-lg px-1 text-[11px] font-bold transition-colors ${
                           soloMode === m
                             ? 'bg-sky-500 text-slate-950'
                             : 'text-violet-200/70 hover:text-white'
@@ -1337,32 +1337,32 @@ export default function App() {
                 </div>
               </motion.div>
 
-              {/* Right Hero Column: ChromaLoop Crown Logo + 3 Bold Arcade Action Buttons */}
+              {/* Crown Logo + Primary Action Buttons (First on Mobile, Right Column on Desktop) */}
               <motion.div
                 initial={reducedMotion ? undefined : { opacity: 0, x: 12 }}
                 animate={reducedMotion ? undefined : { opacity: 1, x: 0 }}
                 transition={{ duration: 0.3 }}
-                className="flex flex-col items-center text-center lg:col-span-6"
+                className="order-1 flex w-full min-w-0 flex-col items-center text-center lg:order-2 lg:col-span-6"
               >
-                <div className="mb-5 flex flex-col items-center">
-                  <Crown className="mb-1 h-9 w-9 fill-amber-400 text-amber-200 drop-shadow-[0_4px_12px_rgba(251,191,36,0.75)]" />
-                  <h1 className="font-display text-4xl font-extrabold tracking-tight text-white drop-shadow-[0_4px_0_rgba(12,5,38,0.9)] sm:text-5xl">
+                <div className="mb-3 flex flex-col items-center sm:mb-5">
+                  <Crown className="mb-1 h-8 w-8 fill-amber-400 text-amber-200 drop-shadow-[0_4px_12px_rgba(251,191,36,0.75)] sm:h-9 sm:w-9" />
+                  <h1 className="font-display text-3xl font-extrabold tracking-tight text-white drop-shadow-[0_4px_0_rgba(12,5,38,0.9)] sm:text-5xl">
                     ChromaLoop
                   </h1>
-                  <p className="mt-1 text-xs font-bold tracking-wide text-cyan-300 sm:text-sm">
+                  <p className="mt-0.5 text-xs font-bold tracking-wide text-cyan-300 sm:mt-1 sm:text-sm">
                     Capture · Grow · Dominate
                   </p>
                 </div>
 
-                <div className="w-full max-w-sm space-y-3">
+                <div className="w-full max-w-sm space-y-2.5 sm:space-y-3">
                   {/* 1. Gold-Orange Primary Play Now (Solo AI — Works Offline!) */}
                   <button
                     type="button"
                     onClick={handleStartSolo}
-                    className="flex h-14 w-full items-center justify-center gap-2.5 whitespace-nowrap rounded-2xl border border-amber-200/50 bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 px-6 font-display text-lg font-extrabold text-slate-950 shadow-[0_5px_0_#B45309] transition-all hover:brightness-105 active:translate-y-0.5"
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-amber-200/50 bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 px-4 font-display text-base font-extrabold text-slate-950 shadow-[0_4px_0_#B45309] transition-all hover:brightness-105 active:translate-y-0.5 sm:h-14 sm:gap-2.5 sm:px-6 sm:text-lg"
                   >
-                    <Play className="h-5 w-5 fill-current" />
-                    <span>Play Now {!isOnline && '(Offline AI)'}</span>
+                    <Play className="h-5 w-5 shrink-0 fill-current" />
+                    <span className="truncate">Play Now {!isOnline && '(Offline AI)'}</span>
                   </button>
 
                   {/* 2. Sky-Blue Multiplayer */}
@@ -1374,14 +1374,14 @@ export default function App() {
                       fetchPublicRooms();
                       setOpenModal('multiplayer_hub');
                     }}
-                    className="flex h-13 w-full items-center justify-center gap-2.5 whitespace-nowrap rounded-2xl border border-sky-200/40 bg-gradient-to-b from-sky-400 to-blue-600 px-6 font-display text-base font-extrabold text-white shadow-[0_5px_0_#1D4ED8] transition-all hover:brightness-105 active:translate-y-0.5"
+                    className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl border border-sky-200/40 bg-gradient-to-b from-sky-400 to-blue-600 px-4 font-display text-sm font-extrabold text-white shadow-[0_4px_0_#1D4ED8] transition-all hover:brightness-105 active:translate-y-0.5 sm:h-13 sm:gap-2.5 sm:px-6 sm:text-base"
                   >
-                    <Globe className="h-5 w-5 shrink-0" />
-                    <span>Multiplayer Arenas</span>
+                    <Globe className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
+                    <span className="truncate">Multiplayer Arenas</span>
                   </button>
 
-                  {/* 3. Emerald-Green Play With Friends + M-Pesa Wager Shortcut */}
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
+                  {/* 3. Emerald-Green Play With Friends + Bet Arena */}
+                  <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-5 sm:gap-2.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -1389,10 +1389,10 @@ export default function App() {
                         setMpError(null);
                         setOpenModal('friends_hub');
                       }}
-                      className="flex h-13 items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-emerald-200/40 bg-gradient-to-b from-emerald-400 to-emerald-600 px-4 font-display text-sm font-extrabold text-white shadow-[0_4px_0_#047857] transition-all hover:brightness-105 active:translate-y-0.5 sm:col-span-3"
+                      className="flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-2xl border border-emerald-200/40 bg-gradient-to-b from-emerald-400 to-emerald-600 px-3 font-display text-xs font-extrabold text-white shadow-[0_4px_0_#047857] transition-all hover:brightness-105 active:translate-y-0.5 sm:col-span-3 sm:h-13 sm:text-sm"
                     >
                       <Users className="h-4 w-4 shrink-0" />
-                      <span>Play With Friends</span>
+                      <span className="truncate">Play With Friends</span>
                     </button>
 
                     <button
@@ -1402,10 +1402,10 @@ export default function App() {
                         soundEngine.playUiClick();
                         setOpenModal('wager_create');
                       }}
-                      className="flex h-13 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-amber-200/40 bg-[#261160]/95 px-3 font-display text-xs font-extrabold text-amber-300 shadow-[0_4px_0_#130638] transition-all hover:bg-[#32177D] active:translate-y-0.5 disabled:opacity-50 sm:col-span-2"
+                      className="flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-2xl border border-amber-200/40 bg-[#261160]/95 px-3 font-display text-xs font-extrabold text-amber-300 shadow-[0_4px_0_#130638] transition-all hover:bg-[#32177D] active:translate-y-0.5 disabled:opacity-50 sm:col-span-2 sm:h-13"
                     >
                       <Banknote className="h-4 w-4 shrink-0 text-emerald-400" />
-                      <span>Bet Arena</span>
+                      <span className="truncate">Bet Arena</span>
                     </button>
                   </div>
                 </div>
@@ -1413,7 +1413,7 @@ export default function App() {
             </div>
 
             {/* Sponsor Banner + Rewarded Points Ad */}
-            <div className="mx-auto w-full max-w-3xl">
+            <div className="mx-auto w-full max-w-3xl min-w-0">
               <AdBanner
                 onWatchRewardedAd={() =>
                   setActiveAd({
@@ -1424,17 +1424,19 @@ export default function App() {
             </div>
 
             {/* Bottom 4-Tile Arcade Navigation Dock */}
-            <div className="mx-auto grid w-full max-w-3xl grid-cols-4 gap-2 sm:gap-3">
+            <div className="mx-auto grid w-full max-w-3xl min-w-0 grid-cols-4 gap-2 sm:gap-3">
               <button
                 type="button"
                 onClick={() => {
                   soundEngine.playUiClick();
                   setOpenModal('leaderboard');
                 }}
-                className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-2 py-2.5 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-amber-300/45"
+                className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-1.5 py-2 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-amber-300/45 sm:px-2 sm:py-2.5"
               >
                 <Trophy className="h-5 w-5 text-amber-400" />
-                <span className="truncate text-[11px] font-bold sm:text-xs">Leaderboard</span>
+                <span className="w-full truncate text-center text-[10px] font-bold sm:text-xs">
+                  Leaderboard
+                </span>
               </button>
 
               <button
@@ -1443,10 +1445,12 @@ export default function App() {
                   soundEngine.playUiClick();
                   setOpenModal('profile');
                 }}
-                className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-2 py-2.5 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-sky-300/45"
+                className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-1.5 py-2 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-sky-300/45 sm:px-2 sm:py-2.5"
               >
                 <User className="h-5 w-5 text-sky-300" />
-                <span className="truncate text-[11px] font-bold sm:text-xs">Profile</span>
+                <span className="w-full truncate text-center text-[10px] font-bold sm:text-xs">
+                  Profile
+                </span>
               </button>
 
               <button
@@ -1455,10 +1459,12 @@ export default function App() {
                   soundEngine.playUiClick();
                   setOpenModal('settings');
                 }}
-                className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-2 py-2.5 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-violet-300/45"
+                className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-1.5 py-2 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-violet-300/45 sm:px-2 sm:py-2.5"
               >
                 <Settings className="h-5 w-5 text-violet-300" />
-                <span className="truncate text-[11px] font-bold sm:text-xs">Settings</span>
+                <span className="w-full truncate text-center text-[10px] font-bold sm:text-xs">
+                  Settings
+                </span>
               </button>
 
               <button
@@ -1468,10 +1474,12 @@ export default function App() {
                   setGuideInitialTab('rules');
                   setOpenModal('rules');
                 }}
-                className="flex flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-2 py-2.5 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-pink-300/45"
+                className="flex min-w-0 flex-col items-center justify-center gap-1 rounded-2xl border border-violet-300/25 bg-[#1B0C45]/92 px-1.5 py-2 text-white shadow-lg transition-transform hover:-translate-y-0.5 hover:border-pink-300/45 sm:px-2 sm:py-2.5"
               >
                 <HelpCircle className="h-5 w-5 text-pink-300" />
-                <span className="truncate text-[11px] font-bold sm:text-xs">How To Play</span>
+                <span className="w-full truncate text-center text-[10px] font-bold sm:text-xs">
+                  How To Play
+                </span>
               </button>
             </div>
           </div>

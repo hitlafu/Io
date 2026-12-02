@@ -329,6 +329,7 @@ interface ClientConn {
   seatStatus: SeatPaymentStatus;
   paidAmountKes: number;
   mpesaPhone?: string;
+  needsTerritoryResync?: boolean;
 }
 
 interface PendingStkCheckout {
@@ -722,15 +723,31 @@ function getRoomVoicePeers(room: GameRoom): VoicePeerState[] {
   return peers;
 }
 
-function broadcastRoom(room: GameRoom, payload: unknown, dropIfCongested = false) {
-  const raw = JSON.stringify(payload);
+function broadcastRoom(
+  room: GameRoom,
+  payload: unknown,
+  dropIfCongested = false,
+  hasTerritoryDeltas = false
+) {
+  let raw: string | null = null;
   for (const c of room.clients.values()) {
-    if (c.ws.readyState === WebSocket.OPEN) {
-      if (dropIfCongested && c.ws.bufferedAmount > 48 * 1024) {
-        continue;
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    if (dropIfCongested && c.ws.bufferedAmount > 48 * 1024) {
+      if (hasTerritoryDeltas) {
+        c.needsTerritoryResync = true;
       }
-      c.ws.send(raw);
+      continue;
     }
+    if (dropIfCongested && c.needsTerritoryResync && room.engine && c.ws.bufferedAmount < 16 * 1024) {
+      c.needsTerritoryResync = false;
+      sendJson(c.ws, {
+        type: 'world_tick',
+        world: room.engine.getFullStatePayload(),
+      });
+      continue;
+    }
+    if (!raw) raw = JSON.stringify(payload);
+    c.ws.send(raw);
   }
 }
 
@@ -908,7 +925,8 @@ function startRoomMatch(room: GameRoom) {
         type: 'world_tick',
         world: tickPayload,
       },
-      true
+      true,
+      Boolean(tickPayload.territoryDeltas && tickPayload.territoryDeltas.length > 0)
     );
 
     // Total Arena Domination win (triggers cleanly once a player reaches 95%+ and snaps to 100%)
@@ -941,7 +959,7 @@ function startRoomMatch(room: GameRoom) {
         return;
       }
     }
-  }, 45);
+  }, 33);
 }
 
 function leaveCurrentRoom(client: ClientConn) {

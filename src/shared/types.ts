@@ -356,6 +356,7 @@ export interface LeaderboardEntry {
 
 export interface WorldTickPayload {
   tick: number;
+  serverMs?: number;
   mapId: MapId;
   arenaShape: ArenaShape;
   shapeSeed: number;

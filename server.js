@@ -1425,6 +1425,7 @@ var TerritoryEngine = class {
     this.pendingEvents = [];
     return {
       tick: this.tickCount,
+      serverMs: Date.now(),
       mapId: this.mapId,
       arenaShape: this.arenaShape,
       shapeSeed: this.shapeSeed,
@@ -2619,15 +2620,26 @@ function getRoomVoicePeers(room) {
   }
   return peers;
 }
-function broadcastRoom(room, payload, dropIfCongested = false) {
-  const raw = JSON.stringify(payload);
+function broadcastRoom(room, payload, dropIfCongested = false, hasTerritoryDeltas = false) {
+  let raw = null;
   for (const c of room.clients.values()) {
-    if (c.ws.readyState === WebSocket.OPEN) {
-      if (dropIfCongested && c.ws.bufferedAmount > 48 * 1024) {
-        continue;
+    if (c.ws.readyState !== WebSocket.OPEN) continue;
+    if (dropIfCongested && c.ws.bufferedAmount > 48 * 1024) {
+      if (hasTerritoryDeltas) {
+        c.needsTerritoryResync = true;
       }
-      c.ws.send(raw);
+      continue;
     }
+    if (dropIfCongested && c.needsTerritoryResync && room.engine && c.ws.bufferedAmount < 16 * 1024) {
+      c.needsTerritoryResync = false;
+      sendJson(c.ws, {
+        type: "world_tick",
+        world: room.engine.getFullStatePayload()
+      });
+      continue;
+    }
+    if (!raw) raw = JSON.stringify(payload);
+    c.ws.send(raw);
   }
 }
 function stopRoomLoop(room) {
@@ -2772,7 +2784,8 @@ function startRoomMatch(room) {
         type: "world_tick",
         world: tickPayload
       },
-      true
+      true,
+      Boolean(tickPayload.territoryDeltas && tickPayload.territoryDeltas.length > 0)
     );
     if (tickPayload.players.some((p) => p.territoryPct >= 99.9)) {
       finishRoomMatch(room, tickPayload.players, false);
@@ -2796,7 +2809,7 @@ function startRoomMatch(room) {
         return;
       }
     }
-  }, 45);
+  }, 33);
 }
 function leaveCurrentRoom(client) {
   if (!client.roomCode) return;

@@ -15,10 +15,12 @@ import {
   Sparkles,
   Check,
   Palette,
+  Tv,
 } from 'lucide-react';
 import { COUNTRIES, getCountryByCode } from '../shared/countries';
-import { getSkinById } from '../shared/skins';
-import { AccountAchievementId, PlayerAccountSummary } from '../shared/types';
+import { getSkinById, SKINS } from '../shared/skins';
+import { BADGES_META } from '../shared/badges';
+import { PlayerAccountSummary } from '../shared/types';
 import { SkinAvatarSvg } from '../game/SkinAvatarSvg';
 import { soundEngine } from '../game/audio';
 import {
@@ -28,6 +30,7 @@ import {
   logoutPlayerAccount,
   registerPlayerAccount,
 } from '../game/account';
+import { getAdConfig, loadLocalAdStats } from '../game/ads';
 
 interface ProfileModalProps {
   profile: { name: string; countryCode: string; skinId: string };
@@ -39,22 +42,9 @@ interface ProfileModalProps {
   onAuthSuccess: (token: string, account: PlayerAccountSummary) => void;
   onSignedOut: () => void;
   onOpenSkins: () => void;
+  onWatchRewardedAd: () => void;
   onClose: () => void;
 }
-
-const ACHIEVEMENTS_META: Array<{
-  id: AccountAchievementId;
-  label: string;
-  desc: string;
-  color: string;
-}> = [
-  { id: 'first_win', label: 'Victor', desc: 'Win 1 match', color: '#F59E0B' },
-  { id: 'territory_50', label: '50% King', desc: 'Claim 50%+ area', color: '#10B981' },
-  { id: 'arena_sweep', label: '100% Sweep', desc: 'Sweep a full world', color: '#38BDF8' },
-  { id: 'streak_3', label: 'On Fire', desc: '3 wins in a row', color: '#F97316' },
-  { id: 'veteran_10', label: 'Veteran', desc: 'Play 10 matches', color: '#A855F7' },
-  { id: 'blade_10', label: 'Cutter', desc: 'Cut 10 trails', color: '#EC4899' },
-];
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   profile,
@@ -66,6 +56,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onAuthSuccess,
   onSignedOut,
   onOpenSkins,
+  onWatchRewardedAd,
   onClose,
 }) => {
   const [editing, setEditing] = useState(false);
@@ -84,6 +75,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       : 0;
   const activeSkin = getSkinById(profile.skinId);
   const activeCountry = getCountryByCode(profile.countryCode);
+  const adConfig = getAdConfig();
+  const localAdStats = loadLocalAdStats();
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +95,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         });
         onAuthSuccess(res.token, res.account);
         setPasswordInput('');
-        setAuthInfo('Account created! Your high scores & progress are now saved.');
+        setAuthInfo('Account created! Your high scores, badges & unlocked skills are now saved.');
       } else {
         const res = await loginPlayerAccount({
           username: usernameInput,
@@ -128,7 +121,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09041A]/80 p-3 backdrop-blur-xs sm:p-4">
-      <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-3xl border border-violet-400/25 bg-gradient-to-b from-[#231156] via-[#170B3D] to-[#11072F] text-white shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-violet-400/25 bg-gradient-to-b from-[#231156] via-[#170B3D] to-[#11072F] text-white shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-3.5 sm:px-5">
           <button
@@ -144,7 +137,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </button>
 
           <h2 className="font-display text-lg font-extrabold tracking-tight text-white">
-            My Profile
+            My Profile & Badges
           </h2>
 
           <button
@@ -201,7 +194,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <span>·</span>
                 <span className="inline-flex items-center gap-1 font-mono-num font-bold text-amber-300">
                   <Coins className="h-3.5 w-3.5" />
-                  {activeStats.coins.toLocaleString()}
+                  {activeStats.coins.toLocaleString()} Pts
+                </span>
+                <span>·</span>
+                <span className="font-mono-num text-cyan-300">
+                  {activeStats.unlockedSkins.length}/{SKINS.length} Fighters
                 </span>
               </div>
 
@@ -214,7 +211,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   />
                 </div>
                 <div className="mt-1 flex justify-between font-mono-num text-[11px] font-semibold text-violet-200/80">
-                  <span>Level {xpInfo.level} Progress</span>
+                  <span>Rank Level {xpInfo.level}</span>
                   <span>
                     {xpInfo.currentLevelXp.toLocaleString()} / {xpInfo.nextLevelXp.toLocaleString()} XP
                   </span>
@@ -266,7 +263,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/8 text-xs font-bold text-white hover:bg-white/14"
               >
                 <Palette className="h-4 w-4" style={{ color: activeSkin.fill }} />
-                <span>Active Skin: {activeSkin.name} (Change Skin)</span>
+                <span>Ranked Skills Store ({activeSkin.name})</span>
               </button>
             </div>
           )}
@@ -311,35 +308,79 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </div>
 
-          {/* Achievements Strip */}
+          {/* 14 Rank & Skill Badges Collection */}
           <div className="rounded-2xl border border-white/12 bg-white/5 p-3.5">
             <div className="mb-2.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-display text-xs font-bold text-white">
                 <Award className="h-4 w-4 text-amber-400" />
-                Achievements ({activeStats.achievements.length}/{ACHIEVEMENTS_META.length})
+                Rank Badges ({activeStats.achievements.length}/{BADGES_META.length})
               </span>
+              <span className="text-[11px] text-violet-200/75">Earn bonus Points per badge!</span>
             </div>
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-              {ACHIEVEMENTS_META.map((ach) => {
-                const earned = activeStats.achievements.includes(ach.id);
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-5">
+              {BADGES_META.map((badge) => {
+                const earned = activeStats.achievements.includes(badge.id);
                 return (
                   <div
-                    key={ach.id}
-                    title={ach.desc}
-                    className={`flex flex-col items-center rounded-xl border p-2 text-center transition-opacity ${
+                    key={badge.id}
+                    title={`${badge.desc} (+${badge.rewardCoins} Pts)`}
+                    className={`flex flex-col items-center rounded-xl border p-2 text-center transition-all ${
                       earned
-                        ? 'border-amber-400/45 bg-amber-400/15 opacity-100'
-                        : 'border-white/10 bg-[#120732]/70 opacity-45'
+                        ? 'border-amber-400/50 bg-amber-400/15 opacity-100 shadow-sm'
+                        : 'border-white/10 bg-[#120732]/70 opacity-50'
                     }`}
                   >
-                    <Sparkles className="h-4 w-4" style={{ color: earned ? ach.color : '#94A3B8' }} />
-                    <span className="mt-1 truncate text-[10px] font-bold text-white">
-                      {ach.label}
+                    <Sparkles
+                      className="h-4 w-4"
+                      style={{ color: earned ? badge.color : '#94A3B8' }}
+                    />
+                    <span className="mt-1 truncate text-[10px] font-extrabold text-white">
+                      {badge.label}
+                    </span>
+                    <span className="mt-0.5 text-[9px] text-violet-200/75">{badge.desc}</span>
+                    <span className="mt-1 rounded bg-white/10 px-1.5 py-0.5 font-mono-num text-[9px] font-bold text-amber-300">
+                      +{badge.rewardCoins} Pts
                     </span>
                   </div>
                 );
               })}
             </div>
+          </div>
+
+          {/* Ad Rewards & Monetization Card */}
+          <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                  <Tv className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="font-display text-xs font-extrabold text-white">
+                    Ad Rewards & Monetization
+                  </div>
+                  <div className="text-[11px] text-emerald-200/85">
+                    Watched {activeStats.adRewardsCount} reward ads (+
+                    {activeStats.adCoinsEarned.toLocaleString()} Pts) · {localAdStats.impressions} ad views
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onWatchRewardedAd();
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-amber-400 px-3 font-display text-xs font-extrabold text-slate-950 hover:bg-amber-300"
+              >
+                <Coins className="h-3.5 w-3.5" />
+                <span>Watch Ad (+150 Pts)</span>
+              </button>
+            </div>
+            <p className="mt-2 text-[11px] leading-snug text-violet-200/80">
+              {adConfig.isLiveAdSenseConfigured
+                ? `Connected to Google AdSense (${adConfig.adsenseClientId}) — live ad revenue active on match launch, post-match, and banner placements.`
+                : 'To earn real money from ads when hosting, add your Google AdSense Publisher ID (VITE_ADSENSE_CLIENT_ID) and slot IDs in your deployment environment variables.'}
+            </p>
           </div>
 
           {/* Account Save / Log In Section */}
@@ -349,7 +390,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
                     <ShieldCheck className="h-4 w-4 shrink-0" />
-                    <span>Signed in as @{account.username} · High Scores Saved</span>
+                    <span>Signed in as @{account.username} · High Scores & Skills Saved</span>
                   </div>
                   <button
                     type="button"
@@ -404,10 +445,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-display text-sm font-bold text-white">
-                      Save High Scores & Log In Later
+                      Save High Scores, Badges & Unlocked Skills
                     </div>
                     <p className="text-[11px] text-violet-200/80">
-                      Create an account or log in to keep your high scores, XP level, and coins.
+                      Create an account or log in to keep your Ranked progress across devices.
                     </p>
                   </div>
                 </div>
@@ -499,7 +540,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </button>
                   {!isOnline && (
                     <p className="text-center text-[11px] text-amber-300">
-                      Offline right now — Solo scores save locally until back online.
+                      Offline right now — Solo scores & skills save locally until back online.
                     </p>
                   )}
                 </form>

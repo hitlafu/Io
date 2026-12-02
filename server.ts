@@ -8,7 +8,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { COUNTRIES } from './src/shared/countries.js';
 import { TerritoryEngine } from './src/shared/engine.js';
 import { getMapById, MAPS } from './src/shared/maps.js';
-import { SKINS } from './src/shared/skins.js';
+import { DEFAULT_STARTER_SKINS, getSkinById, isSkinUnlockedInRanked, SKINS } from './src/shared/skins.js';
+import { evaluateUnlockedBadges } from './src/shared/badges.js';
 import {
   AccountAchievementId,
   AdminActionType,
@@ -59,6 +60,10 @@ interface StoredAccount {
   skinId: string;
   xp: number;
   coins: number;
+  unlockedSkins?: string[];
+  adRewardsCount?: number;
+  adCoinsEarned?: number;
+  lastAdRewardAt?: number;
   gamesPlayed: number;
   wins: number;
   winStreak: number;
@@ -151,7 +156,24 @@ function computeLevelFromXp(xp: number): number {
   return Math.max(1, Math.floor(Math.max(0, xp) / 500) + 1);
 }
 
+function getNormalizedUnlockedSkins(acc: StoredAccount): string[] {
+  const level = computeLevelFromXp(acc.xp);
+  const owned = new Set<string>(DEFAULT_STARTER_SKINS);
+  if (Array.isArray(acc.unlockedSkins)) {
+    for (const id of acc.unlockedSkins) {
+      if (SKINS.some((s) => s.id === id)) owned.add(id);
+    }
+  }
+  for (const s of SKINS) {
+    if (level >= s.unlockLevel) {
+      owned.add(s.id);
+    }
+  }
+  return Array.from(owned);
+}
+
 function toAccountSummary(acc: StoredAccount): PlayerAccountSummary {
+  const level = computeLevelFromXp(acc.xp);
   return {
     id: acc.id,
     username: acc.username,
@@ -159,8 +181,11 @@ function toAccountSummary(acc: StoredAccount): PlayerAccountSummary {
     countryCode: acc.countryCode,
     skinId: acc.skinId,
     xp: acc.xp,
-    level: computeLevelFromXp(acc.xp),
+    level,
     coins: acc.coins,
+    unlockedSkins: getNormalizedUnlockedSkins(acc),
+    adRewardsCount: acc.adRewardsCount || 0,
+    adCoinsEarned: acc.adCoinsEarned || 0,
     gamesPlayed: acc.gamesPlayed,
     wins: acc.wins,
     winStreak: acc.winStreak,
@@ -978,7 +1003,7 @@ function sanitizeWagerSettings(raw?: Partial<WagerSettings>, roomKind: RoomKind 
     typeof raw?.entryFeeKes === 'number' && Number.isFinite(raw.entryFeeKes)
       ? Math.max(0, Math.min(100_000, Math.round(raw.entryFeeKes)))
       : roomKind === 'wager'
-      ? 100
+      ? 0
       : 0;
   const winRule: WagerWinRule =
     raw?.winRule === 'target_pct' || raw?.winRule === 'last_standing' || raw?.winRule === 'timed_highest'
@@ -991,7 +1016,7 @@ function sanitizeWagerSettings(raw?: Partial<WagerSettings>, roomKind: RoomKind 
 
   return {
     enabled,
-    entryFeeKes: enabled ? Math.max(10, entryFeeKes || 100) : 0,
+    entryFeeKes: enabled ? entryFeeKes : 0,
     mpesaSendNumber: sanitizeMpesaDisplayPhone(raw?.mpesaSendNumber) || '0712 345 678',
     mpesaRecipientName: sanitizeName(raw?.mpesaRecipientName || 'Room Admin'),
     winRule,
@@ -1327,6 +1352,9 @@ async function bootstrap() {
       skinId: sanitizeSkinId(body.skinId),
       xp: 0,
       coins: 150,
+      unlockedSkins: [...DEFAULT_STARTER_SKINS],
+      adRewardsCount: 0,
+      adCoinsEarned: 0,
       gamesPlayed: 0,
       wins: 0,
       winStreak: 0,
@@ -1464,16 +1492,26 @@ async function bootstrap() {
       account.winStreak = 0;
     }
 
-    const unlocked = new Set<AccountAchievementId>(account.achievements);
-    if (account.wins >= 1) unlocked.add('first_win');
-    if (territoryPct >= 50 || account.bestPct >= 50) unlocked.add('territory_50');
-    if (territoryPct >= 99.9 || won) {
-      if (territoryPct >= 99.9) unlocked.add('arena_sweep');
+    account.unlockedSkins = getNormalizedUnlockedSkins(account);
+
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: territoryPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount || 0,
+    });
+    account.achievements = badgeEval.badges;
+    const badgeBonusCoins = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (badgeBonusCoins > 0) {
+      account.coins += badgeBonusCoins;
     }
-    if (account.bestWinStreak >= 3) unlocked.add('streak_3');
-    if (account.gamesPlayed >= 10) unlocked.add('veteran_10');
-    if (account.totalKills >= 10) unlocked.add('blade_10');
-    account.achievements = Array.from(unlocked);
 
     const record: MatchHistoryRecord = {
       id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1484,7 +1522,7 @@ async function bootstrap() {
       kills,
       won,
       xpEarned,
-      coinsEarned,
+      coinsEarned: coinsEarned + badgeBonusCoins,
       playedAt: new Date().toISOString(),
     };
     account.recentMatches = [record, ...account.recentMatches].slice(0, 15);
@@ -1508,6 +1546,115 @@ async function bootstrap() {
     res.json({
       account: toAccountSummary(account),
       matchRecord: record,
+      newBadges: badgeEval.newlyEarned,
+    });
+  });
+
+  app.post('/api/auth/unlock-skill', (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: 'Sign in required to purchase ranked skills' });
+      return;
+    }
+    const rawSkinId = typeof req.body?.skinId === 'string' ? req.body.skinId.trim() : '';
+    const skin = SKINS.find((s) => s.id === rawSkinId);
+    if (!skin) {
+      res.status(400).json({ error: 'Invalid fighter skin or skill' });
+      return;
+    }
+
+    const unlocked = getNormalizedUnlockedSkins(account);
+    const level = computeLevelFromXp(account.xp);
+    if (isSkinUnlockedInRanked(skin, unlocked, level)) {
+      account.unlockedSkins = unlocked;
+      account.skinId = skin.id;
+      writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+      res.json({ account: toAccountSummary(account), alreadyUnlocked: true });
+      return;
+    }
+
+    if (account.coins < skin.unlockPoints) {
+      res.status(400).json({
+        error: `Need ${skin.unlockPoints} points to unlock ${skin.name} (you have ${account.coins}).`,
+      });
+      return;
+    }
+
+    account.coins -= skin.unlockPoints;
+    account.unlockedSkins = Array.from(new Set([...unlocked, skin.id]));
+    account.skinId = skin.id;
+
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: account.bestPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount || 0,
+    });
+    account.achievements = badgeEval.badges;
+    const bonus = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (bonus > 0) account.coins += bonus;
+
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+    res.json({
+      account: toAccountSummary(account),
+      newBadges: badgeEval.newlyEarned,
+    });
+  });
+
+  app.post('/api/auth/claim-ad-reward', (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: 'Sign in required' });
+      return;
+    }
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`ad_reward_${ip}`, 18, 60 * 60_000)) {
+      res.status(429).json({ error: 'Hourly ad reward limit reached. Try again soon!' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    if (account.lastAdRewardAt && nowMs - account.lastAdRewardAt < 20_000) {
+      res.status(429).json({ error: 'Please wait a few seconds before claiming another ad bonus.' });
+      return;
+    }
+
+    const coinsEarned = 150;
+    account.coins += coinsEarned;
+    account.adRewardsCount = (account.adRewardsCount || 0) + 1;
+    account.adCoinsEarned = (account.adCoinsEarned || 0) + coinsEarned;
+    account.lastAdRewardAt = nowMs;
+    account.unlockedSkins = getNormalizedUnlockedSkins(account);
+
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: account.bestPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount,
+    });
+    account.achievements = badgeEval.badges;
+    const badgeBonus = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (badgeBonus > 0) account.coins += badgeBonus;
+
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+    res.json({
+      account: toAccountSummary(account),
+      coinsEarned: coinsEarned + badgeBonus,
+      newBadges: badgeEval.newlyEarned,
     });
   });
 
@@ -2120,6 +2267,34 @@ async function bootstrap() {
               sendJson(ws, { type: 'mpesa_error', message: 'Select a player currently in the room.' });
               return;
             }
+            if (room.sideBets.length >= 100) {
+              sendJson(ws, { type: 'mpesa_error', message: 'Betting slip limit reached for this room.' });
+              return;
+            }
+
+            const isFreeBet =
+              room.settings.wager.entryFeeKes === 0 || Number(msg.amountKes) === 0;
+            if (isFreeBet) {
+              room.sideBets.push({
+                id: `bet_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                bettorId: client.id,
+                bettorName: client.name,
+                targetPlayerId: target.id,
+                targetPlayerName: target.name,
+                amountKes: 0,
+                phoneNumber: 'FREE',
+                txCode: `FREE-${now.toString(36).toUpperCase().slice(-4)}`,
+                status: 'approved',
+                createdAt: now,
+              });
+              pushSystemChat(
+                room,
+                `${client.name} backed ${target.name} to win (Free Friendly Bet)!`
+              );
+              broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+              break;
+            }
+
             const amount = sanitizeKesAmount(msg.amountKes, 10, 50_000);
             const phone = sanitizePhoneNumber(msg.phoneNumber);
             const txCode = sanitizeMpesaTxCode(msg.txCode);

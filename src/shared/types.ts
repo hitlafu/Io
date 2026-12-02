@@ -65,6 +65,11 @@ export interface SkinDefinition {
   powerDesc: string;
   powerCooldown: number;
   powerDuration: number;
+  powerTier: 1 | 2 | 3 | 4 | 5;
+  powerRankLabel: 'Starter' | 'Tactical' | 'Rare' | 'Epic' | 'Mythic';
+  strengthRating: number;
+  unlockPoints: number;
+  unlockLevel: number;
 }
 
 export type PlanetBiomeStyle =
@@ -390,10 +395,18 @@ export interface VoicePeerState {
 export type AccountAchievementId =
   | 'first_win'
   | 'territory_50'
+  | 'territory_75'
   | 'arena_sweep'
   | 'streak_3'
+  | 'streak_5'
   | 'veteran_10'
-  | 'blade_10';
+  | 'veteran_25'
+  | 'blade_10'
+  | 'blade_50'
+  | 'high_scorer'
+  | 'skill_collector'
+  | 'master_arsenal'
+  | 'ad_supporter';
 
 export interface MatchHistoryRecord {
   id: string;
@@ -417,6 +430,9 @@ export interface PlayerAccountSummary {
   xp: number;
   level: number;
   coins: number;
+  unlockedSkins: string[];
+  adRewardsCount: number;
+  adCoinsEarned: number;
   gamesPlayed: number;
   wins: number;
   winStreak: number;

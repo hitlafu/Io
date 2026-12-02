@@ -1,0 +1,86 @@
+[
+  {
+    "id": "1796207709547_zjc50z",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 102431,
+    "territoryPct": 80.88,
+    "kills": 36,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:35:09.547Z"
+  },
+  {
+    "id": "1796207576035_5rc950",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 37302,
+    "territoryPct": 43.04,
+    "kills": 4,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:32:56.035Z"
+  },
+  {
+    "id": "1796209060193_hcukd8",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 22921,
+    "territoryPct": 19.39,
+    "kills": 3,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:57:40.194Z"
+  },
+  {
+    "id": "1796207728087_2pyjqu",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 8354,
+    "territoryPct": 13.35,
+    "kills": 0,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:35:28.087Z"
+  },
+  {
+    "id": "1796207498271_56fzng",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 7673,
+    "territoryPct": 11.66,
+    "kills": 1,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:31:38.271Z"
+  },
+  {
+    "id": "1796207512690_a3q0p8",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 7358,
+    "territoryPct": 11.47,
+    "kills": 1,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:31:52.691Z"
+  },
+  {
+    "id": "1796207515671_8t5ya6",
+    "name": "Jack",
+    "countryCode": "KE",
+    "skinId": "magma-oni",
+    "score": 3944,
+    "territoryPct": 5.55,
+    "kills": 0,
+    "mode": "solo",
+    "won": false,
+    "createdAt": "2026-12-02T10:31:55.671Z"
+  }
+]

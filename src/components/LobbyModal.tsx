@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   Banknote,
+  Palette,
 } from 'lucide-react';
 import { getCountryByCode } from '../shared/countries';
 import { ARENA_SHAPES, getMapById, MAPS } from '../shared/maps';
@@ -68,6 +69,7 @@ interface LobbyModalProps {
   onReviewSideBet: (betId: string, decision: 'approve' | 'reject') => void;
   onHostSeedStake: (amountKes?: number) => void;
   onRetryVoicePlayback?: () => void;
+  onOpenPrivateSkins?: () => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
 }
@@ -94,6 +96,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   onReviewSideBet,
   onHostSeedStake,
   onRetryVoicePlayback,
+  onOpenPrivateSkins,
   onStartMatch,
   onLeaveRoom,
 }) => {
@@ -174,7 +177,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </h2>
               {isWagerRoom && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                  <Banknote className="h-3 w-3" /> Entry KES {room.settings.wager.entryFeeKes}
+                  <Banknote className="h-3 w-3" />{' '}
+                  {room.settings.wager.entryFeeKes === 0
+                    ? 'Free Bets'
+                    : `Entry KES ${room.settings.wager.entryFeeKes}`}
                 </span>
               )}
               {isPrivate && (
@@ -325,6 +331,54 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 {inviteUrl}
               </div>
             </div>
+
+            {noBotsMode && onOpenPrivateSkins && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                    All Skills Unlocked Free
+                  </div>
+                  <div className="truncate text-[11px] text-emerald-700/85 dark:text-emerald-300/80">
+                    Equip any Tier I–V Mythic skill in Private rooms
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    onOpenPrivateSkins();
+                  }}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition-colors hover:bg-emerald-700"
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>Pick Skill</span>
+                </button>
+              </div>
+            )}
+
+            {noBotsMode && onOpenPrivateSkins && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                    All Skills Unlocked Free
+                  </div>
+                  <div className="truncate text-[11px] text-emerald-700/85 dark:text-emerald-300/80">
+                    Equip any Tier I–V Mythic skill in Private rooms
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    onOpenPrivateSkins();
+                  }}
+                  className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-bold text-white transition-colors hover:bg-emerald-700"
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>Pick Skill</span>
+                </button>
+              </div>
+            )}
 
             <div>
               <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -495,7 +549,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     const nextEnabled = !wagerEnabled;
                     updateWager({
                       enabled: nextEnabled,
-                      entryFeeKes: nextEnabled ? room.settings.wager.entryFeeKes || 100 : 0,
+                      entryFeeKes: 0,
                     });
                   }}
                   className={`h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition-colors disabled:opacity-60 ${
@@ -504,7 +558,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       : 'border border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
                   }`}
                 >
-                  {wagerEnabled ? 'Stakes On' : 'Enable Bets'}
+                  {wagerEnabled ? 'Betting On' : 'Free Bets'}
                 </button>
               </div>
             )}
@@ -512,23 +566,42 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             {/* Wager & M-Pesa Config Panel (when enabled) */}
             {wagerEnabled && (
               <div className="space-y-2.5 rounded-xl border border-amber-500/30 bg-slate-50 p-3 dark:border-amber-500/25 dark:bg-slate-950/60">
-                <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                  M-Pesa Entry & Payout Rules
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
+                    Betting Mode & Entry Rules
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isAdmin}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      updateWager({
+                        entryFeeKes: room.settings.wager.entryFeeKes === 0 ? 100 : 0,
+                      });
+                    }}
+                    className={`h-7 rounded-lg px-2 text-[10px] font-extrabold transition-colors disabled:opacity-60 ${
+                      room.settings.wager.entryFeeKes === 0
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    {room.settings.wager.entryFeeKes === 0 ? 'Free (0 KES)' : 'M-Pesa KES'}
+                  </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="mb-1 block text-[11px] text-slate-500 dark:text-slate-400">
-                      Entry Fee (KES)
+                      Entry Fee (0 = Free)
                     </label>
                     <input
                       type="number"
-                      min={10}
+                      min={0}
                       max={100000}
                       disabled={!isAdmin}
                       value={room.settings.wager.entryFeeKes}
                       onChange={(e) =>
                         updateWager({
-                          entryFeeKes: Math.max(10, Math.min(100000, Number(e.target.value) || 10)),
+                          entryFeeKes: Math.max(0, Math.min(100000, Number(e.target.value) || 0)),
                         })
                       }
                       className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 font-mono-num text-xs font-bold text-slate-900 outline-none disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-white"

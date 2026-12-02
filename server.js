@@ -330,6 +330,7 @@ function applyArenaShape(shape, seed, territory, gridW, gridH) {
 
 // src/shared/skins.ts
 var SKINS = [
+  // TIER 1 — STARTER (Weakest / Unlocked Free at Lv.1)
   {
     id: "crimson-crown",
     name: "Crimson Crown",
@@ -345,7 +346,12 @@ var SKINS = [
     powerName: "Royal Surge",
     powerDesc: "1.9x blazing dash for 1.8s with ramming force",
     powerCooldown: 6.5,
-    powerDuration: 1.8
+    powerDuration: 1.8,
+    powerTier: 1,
+    powerRankLabel: "Starter",
+    strengthRating: 45,
+    unlockPoints: 0,
+    unlockLevel: 1
   },
   {
     id: "cobalt-visor",
@@ -362,24 +368,12 @@ var SKINS = [
     powerName: "Overdrive Dash",
     powerDesc: "1.9x high-speed cyber surge for 1.8s",
     powerCooldown: 6.5,
-    powerDuration: 1.8
-  },
-  {
-    id: "emerald-viper",
-    name: "Emerald Viper",
-    category: "Wild",
-    fill: "#10B981",
-    lip: "#047857",
-    trail: "rgba(16, 185, 129, 0.56)",
-    head: "#059669",
-    accent: "#ECFDF5",
-    pattern: "chevrons",
-    emblem: "fangs",
-    powerId: "magnet_claim",
-    powerName: "Venom Pull",
-    powerDesc: "Widens capture path and pulls nearby turf for 2.4s",
-    powerCooldown: 7.5,
-    powerDuration: 2.4
+    powerDuration: 1.8,
+    powerTier: 1,
+    powerRankLabel: "Starter",
+    strengthRating: 48,
+    unlockPoints: 0,
+    unlockLevel: 1
   },
   {
     id: "amber-spark",
@@ -394,112 +388,16 @@ var SKINS = [
     emblem: "bolt",
     powerId: "turbo_dash",
     powerName: "Volt Rush",
-    powerDesc: "Lightning 1.9x speed burst for 1.8s",
+    powerDesc: "Lightning 1.9x speed burst for 1.8s (faster recharge)",
     powerCooldown: 6,
-    powerDuration: 1.8
+    powerDuration: 1.8,
+    powerTier: 1,
+    powerRankLabel: "Starter",
+    strengthRating: 52,
+    unlockPoints: 120,
+    unlockLevel: 1
   },
-  {
-    id: "violet-prism",
-    name: "Violet Prism",
-    category: "Mythic",
-    fill: "#8B5CF6",
-    lip: "#6D28D9",
-    trail: "rgba(139, 92, 246, 0.56)",
-    head: "#7C3AED",
-    accent: "#F5D0FE",
-    pattern: "hex",
-    emblem: "prism",
-    powerId: "nova_blast",
-    powerName: "Prism Detonate",
-    powerDesc: "Double-tap or skill to explode & claim a ring around you",
-    powerCooldown: 8,
-    powerDuration: 0.6
-  },
-  {
-    id: "coral-fox",
-    name: "Coral Fox",
-    category: "Wild",
-    fill: "#F97316",
-    lip: "#C2410C",
-    trail: "rgba(249, 115, 22, 0.56)",
-    head: "#EA580C",
-    accent: "#FFF7ED",
-    pattern: "dots",
-    emblem: "fox",
-    powerId: "frost_freeze",
-    powerName: "Stasis Howl",
-    powerDesc: "Slows nearby rivals by 45% for 2.5s while speeding up",
-    powerCooldown: 8,
-    powerDuration: 2.5
-  },
-  {
-    id: "teal-astro",
-    name: "Teal Astro",
-    category: "Cyber",
-    fill: "#06B6D4",
-    lip: "#0E7490",
-    trail: "rgba(6, 182, 212, 0.56)",
-    head: "#0891B2",
-    accent: "#E0F2FE",
-    pattern: "dots",
-    emblem: "astro",
-    powerId: "magnet_claim",
-    powerName: "Gravity Well",
-    powerDesc: "Pulls adjacent cells into your trail for 2.4s",
-    powerCooldown: 7.5,
-    powerDuration: 2.4
-  },
-  {
-    id: "obsidian-ninja",
-    name: "Obsidian Ninja",
-    category: "Cyber",
-    fill: "#334155",
-    lip: "#0F172A",
-    trail: "rgba(51, 65, 85, 0.62)",
-    head: "#1E293B",
-    accent: "#F43F5E",
-    pattern: "stripes",
-    emblem: "ninja",
-    powerId: "blink_warp",
-    powerName: "Shadow Blink",
-    powerDesc: "Instant forward warp dash to ambush exposed lines",
-    powerCooldown: 5.5,
-    powerDuration: 0.4
-  },
-  {
-    id: "sakura-blade",
-    name: "Sakura Blade",
-    category: "Mythic",
-    fill: "#EC4899",
-    lip: "#BE185D",
-    trail: "rgba(236, 72, 153, 0.56)",
-    head: "#DB2777",
-    accent: "#FCE7F3",
-    pattern: "dots",
-    emblem: "sakura",
-    powerId: "nova_blast",
-    powerName: "Petal Burst",
-    powerDesc: "Double-tap or skill to trigger a territory blast ring",
-    powerCooldown: 8,
-    powerDuration: 0.6
-  },
-  {
-    id: "lime-pixel",
-    name: "Lime Pixel",
-    category: "Cyber",
-    fill: "#84CC16",
-    lip: "#4D7C0F",
-    trail: "rgba(132, 204, 22, 0.56)",
-    head: "#65A30D",
-    accent: "#1A2E05",
-    pattern: "checker",
-    emblem: "pixel",
-    powerId: "frost_freeze",
-    powerName: "Glitch Lag",
-    powerDesc: "Disrupts and slows nearby opponents for 2.5s",
-    powerCooldown: 8,
-    powerDuration: 2.5
-  },
+  // TIER 2 — TACTICAL (Shield Protection / Lv.2+)
   {
     id: "indigo-knight",
     name: "Indigo Knight",
@@ -513,26 +411,14 @@ var SKINS = [
     emblem: "knight",
     powerId: "phase_shield",
     powerName: "Aegis Guard",
-    powerDesc: "Shields your trail for 2.2s with 1.35x return boost",
+    powerDesc: "Shields your trail for 2.2s with 1.38x return boost",
     powerCooldown: 8.5,
-    powerDuration: 2.2
-  },
-  {
-    id: "magma-oni",
-    name: "Magma Oni",
-    category: "Mythic",
-    fill: "#E11D48",
-    lip: "#881337",
-    trail: "rgba(225, 29, 72, 0.58)",
-    head: "#9F1239",
-    accent: "#FDBA74",
-    pattern: "hex",
-    emblem: "oni",
-    powerId: "nova_blast",
-    powerName: "Inferno Nova",
-    powerDesc: "Double-tap to explode territory & cut nearby rivals",
-    powerCooldown: 7.5,
-    powerDuration: 0.6
+    powerDuration: 2.2,
+    powerTier: 2,
+    powerRankLabel: "Tactical",
+    strengthRating: 60,
+    unlockPoints: 250,
+    unlockLevel: 2
   },
   {
     id: "arctic-frost",
@@ -549,7 +435,124 @@ var SKINS = [
     powerName: "Ice Barrier",
     powerDesc: "Protects your line for 2.2s while gliding faster",
     powerCooldown: 8.5,
-    powerDuration: 2.2
+    powerDuration: 2.2,
+    powerTier: 2,
+    powerRankLabel: "Tactical",
+    strengthRating: 64,
+    unlockPoints: 340,
+    unlockLevel: 2
+  },
+  // TIER 3 — RARE (Wide-Band Magnet & Cryo Control / Lv.3–4)
+  {
+    id: "emerald-viper",
+    name: "Emerald Viper",
+    category: "Wild",
+    fill: "#10B981",
+    lip: "#047857",
+    trail: "rgba(16, 185, 129, 0.56)",
+    head: "#059669",
+    accent: "#ECFDF5",
+    pattern: "chevrons",
+    emblem: "fangs",
+    powerId: "magnet_claim",
+    powerName: "Venom Pull",
+    powerDesc: "Widens capture path and pulls nearby turf for 2.4s",
+    powerCooldown: 7.5,
+    powerDuration: 2.4,
+    powerTier: 3,
+    powerRankLabel: "Rare",
+    strengthRating: 72,
+    unlockPoints: 500,
+    unlockLevel: 3
+  },
+  {
+    id: "teal-astro",
+    name: "Teal Astro",
+    category: "Cyber",
+    fill: "#06B6D4",
+    lip: "#0E7490",
+    trail: "rgba(6, 182, 212, 0.56)",
+    head: "#0891B2",
+    accent: "#E0F2FE",
+    pattern: "dots",
+    emblem: "astro",
+    powerId: "magnet_claim",
+    powerName: "Gravity Well",
+    powerDesc: "Pulls adjacent cells into your trail for 2.4s",
+    powerCooldown: 7.5,
+    powerDuration: 2.4,
+    powerTier: 3,
+    powerRankLabel: "Rare",
+    strengthRating: 75,
+    unlockPoints: 620,
+    unlockLevel: 3
+  },
+  {
+    id: "coral-fox",
+    name: "Coral Fox",
+    category: "Wild",
+    fill: "#F97316",
+    lip: "#C2410C",
+    trail: "rgba(249, 115, 22, 0.56)",
+    head: "#EA580C",
+    accent: "#FFF7ED",
+    pattern: "dots",
+    emblem: "fox",
+    powerId: "frost_freeze",
+    powerName: "Stasis Howl",
+    powerDesc: "Slows nearby rivals by 45% for 2.5s while speeding up",
+    powerCooldown: 8,
+    powerDuration: 2.5,
+    powerTier: 3,
+    powerRankLabel: "Rare",
+    strengthRating: 78,
+    unlockPoints: 760,
+    unlockLevel: 4
+  },
+  {
+    id: "lime-pixel",
+    name: "Lime Pixel",
+    category: "Cyber",
+    fill: "#84CC16",
+    lip: "#4D7C0F",
+    trail: "rgba(132, 204, 22, 0.56)",
+    head: "#65A30D",
+    accent: "#1A2E05",
+    pattern: "checker",
+    emblem: "pixel",
+    powerId: "frost_freeze",
+    powerName: "Glitch Lag",
+    powerDesc: "Disrupts and slows nearby opponents by 45% for 2.5s",
+    powerCooldown: 8,
+    powerDuration: 2.5,
+    powerTier: 3,
+    powerRankLabel: "Rare",
+    strengthRating: 81,
+    unlockPoints: 900,
+    unlockLevel: 4
+  },
+  // TIER 4 — EPIC (Quantum Blink Warp / Lv.5)
+  {
+    id: "obsidian-ninja",
+    name: "Obsidian Ninja",
+    category: "Cyber",
+    fill: "#334155",
+    lip: "#0F172A",
+    trail: "rgba(51, 65, 85, 0.62)",
+    head: "#1E293B",
+    accent: "#F43F5E",
+    pattern: "stripes",
+    emblem: "ninja",
+    powerId: "blink_warp",
+    powerName: "Shadow Blink",
+    powerDesc: "Instant forward warp dash to ambush exposed lines",
+    powerCooldown: 5.5,
+    powerDuration: 0.4,
+    powerTier: 4,
+    powerRankLabel: "Epic",
+    strengthRating: 86,
+    unlockPoints: 1150,
+    unlockLevel: 5
   },
   {
     id: "mint-phantom",
@@ -566,11 +569,92 @@ var SKINS = [
     powerName: "Phantom Step",
     powerDesc: "Instant spectral blink forward to escape or snipe",
     powerCooldown: 5.5,
-    powerDuration: 0.4
+    powerDuration: 0.4,
+    powerTier: 4,
+    powerRankLabel: "Epic",
+    strengthRating: 89,
+    unlockPoints: 1350,
+    unlockLevel: 5
+  },
+  // TIER 5 — MYTHIC APEX (Strongest Nova Blast Shockwaves / Lv.6)
+  {
+    id: "violet-prism",
+    name: "Violet Prism",
+    category: "Mythic",
+    fill: "#8B5CF6",
+    lip: "#6D28D9",
+    trail: "rgba(139, 92, 246, 0.56)",
+    head: "#7C3AED",
+    accent: "#F5D0FE",
+    pattern: "hex",
+    emblem: "prism",
+    powerId: "nova_blast",
+    powerName: "Prism Detonate",
+    powerDesc: "Double-tap or skill to explode & claim a ring around you",
+    powerCooldown: 8,
+    powerDuration: 0.6,
+    powerTier: 5,
+    powerRankLabel: "Mythic",
+    strengthRating: 93,
+    unlockPoints: 1550,
+    unlockLevel: 6
+  },
+  {
+    id: "sakura-blade",
+    name: "Sakura Blade",
+    category: "Mythic",
+    fill: "#EC4899",
+    lip: "#BE185D",
+    trail: "rgba(236, 72, 153, 0.56)",
+    head: "#DB2777",
+    accent: "#FCE7F3",
+    pattern: "dots",
+    emblem: "sakura",
+    powerId: "nova_blast",
+    powerName: "Petal Burst",
+    powerDesc: "Explosive blast ring that steals turf and cuts enemies",
+    powerCooldown: 8,
+    powerDuration: 0.6,
+    powerTier: 5,
+    powerRankLabel: "Mythic",
+    strengthRating: 95,
+    unlockPoints: 1750,
+    unlockLevel: 6
+  },
+  {
+    id: "magma-oni",
+    name: "Magma Oni",
+    category: "Mythic",
+    fill: "#E11D48",
+    lip: "#881337",
+    trail: "rgba(225, 29, 72, 0.58)",
+    head: "#9F1239",
+    accent: "#FDBA74",
+    pattern: "hex",
+    emblem: "oni",
+    powerId: "nova_blast",
+    powerName: "Inferno Nova",
+    powerDesc: "Apex blast wave (fastest 7.5s cooldown) that claims & wipes rivals",
+    powerCooldown: 7.5,
+    powerDuration: 0.6,
+    powerTier: 5,
+    powerRankLabel: "Mythic",
+    strengthRating: 98,
+    unlockPoints: 2e3,
+    unlockLevel: 7
   }
 ];
+var DEFAULT_STARTER_SKINS = SKINS.filter((s) => s.unlockPoints === 0).map(
+  (s) => s.id
+);
 function getSkinById(id) {
   return SKINS.find((s) => s.id === id) || SKINS[0];
+}
+function isSkinUnlockedInRanked(skin, unlockedSkins, playerLevel) {
+  if (skin.unlockPoints === 0) return true;
+  if (unlockedSkins.includes(skin.id)) return true;
+  if (playerLevel >= skin.unlockLevel) return true;
+  return false;
 }
 var BOT_NAMES = [
   "Vortex",
@@ -1878,6 +1962,153 @@ var TerritoryEngine = class {
   }
 };
 
+// src/shared/badges.ts
+var BADGES_META = [
+  {
+    id: "first_win",
+    label: "First Crown",
+    desc: "Win your first match",
+    tier: "Bronze",
+    color: "#F59E0B",
+    rewardCoins: 50
+  },
+  {
+    id: "territory_50",
+    label: "Half-World",
+    desc: "Capture 50%+ arena territory",
+    tier: "Bronze",
+    color: "#10B981",
+    rewardCoins: 60
+  },
+  {
+    id: "territory_75",
+    label: "Dominator",
+    desc: "Capture 75%+ arena territory",
+    tier: "Silver",
+    color: "#22D3EE",
+    rewardCoins: 100
+  },
+  {
+    id: "arena_sweep",
+    label: "100% Sweep",
+    desc: "Conquer 100% of any world",
+    tier: "Diamond",
+    color: "#38BDF8",
+    rewardCoins: 200
+  },
+  {
+    id: "streak_3",
+    label: "On Fire",
+    desc: "Achieve 3 wins in a row",
+    tier: "Silver",
+    color: "#F97316",
+    rewardCoins: 90
+  },
+  {
+    id: "streak_5",
+    label: "Unstoppable",
+    desc: "Achieve 5 wins in a row",
+    tier: "Gold",
+    color: "#FB7185",
+    rewardCoins: 180
+  },
+  {
+    id: "veteran_10",
+    label: "Veteran",
+    desc: "Complete 10 matches",
+    tier: "Bronze",
+    color: "#A855F7",
+    rewardCoins: 75
+  },
+  {
+    id: "veteran_25",
+    label: "Legend",
+    desc: "Complete 25 matches",
+    tier: "Gold",
+    color: "#C084FC",
+    rewardCoins: 200
+  },
+  {
+    id: "blade_10",
+    label: "Trail Cutter",
+    desc: "Eliminate 10 rivals total",
+    tier: "Bronze",
+    color: "#EC4899",
+    rewardCoins: 60
+  },
+  {
+    id: "blade_50",
+    label: "Reaper",
+    desc: "Eliminate 50 rivals total",
+    tier: "Gold",
+    color: "#F43F5E",
+    rewardCoins: 220
+  },
+  {
+    id: "high_scorer",
+    label: "Score Titan",
+    desc: "Reach 25,000+ score in one game",
+    tier: "Silver",
+    color: "#FACC15",
+    rewardCoins: 120
+  },
+  {
+    id: "skill_collector",
+    label: "Armory Pro",
+    desc: "Unlock 4+ Ranked fighters",
+    tier: "Silver",
+    color: "#34D399",
+    rewardCoins: 100
+  },
+  {
+    id: "master_arsenal",
+    label: "Mythic Master",
+    desc: "Unlock all 14 Ranked fighters",
+    tier: "Diamond",
+    color: "#FDE047",
+    rewardCoins: 350
+  },
+  {
+    id: "ad_supporter",
+    label: "Arena Patron",
+    desc: "Claim a Sponsor Ad Reward",
+    tier: "Bronze",
+    color: "#60A5FA",
+    rewardCoins: 50
+  }
+];
+function evaluateUnlockedBadges(params) {
+  const current = new Set(params.existing);
+  const checks = [
+    ["first_win", params.wins >= 1],
+    ["territory_50", params.bestPct >= 50 || params.latestPct >= 50],
+    ["territory_75", params.bestPct >= 75 || params.latestPct >= 75],
+    ["arena_sweep", params.latestPct >= 99.9 || params.bestPct >= 99.9],
+    ["streak_3", params.bestWinStreak >= 3],
+    ["streak_5", params.bestWinStreak >= 5],
+    ["veteran_10", params.gamesPlayed >= 10],
+    ["veteran_25", params.gamesPlayed >= 25],
+    ["blade_10", params.totalKills >= 10],
+    ["blade_50", params.totalKills >= 50],
+    ["high_scorer", params.bestScore >= 25e3],
+    ["skill_collector", params.unlockedSkinsCount >= 4],
+    ["master_arsenal", params.unlockedSkinsCount >= params.totalSkinsCount],
+    ["ad_supporter", params.adRewardsCount >= 1]
+  ];
+  const newlyEarned = [];
+  for (const [id, met] of checks) {
+    if (met && !current.has(id)) {
+      current.add(id);
+      const meta = BADGES_META.find((b) => b.id === id);
+      if (meta) newlyEarned.push(meta);
+    }
+  }
+  return {
+    badges: Array.from(current),
+    newlyEarned
+  };
+}
+
 // src/shared/types.ts
 var MAX_ROOM_PLAYERS = 8;
 
@@ -1958,7 +2189,23 @@ function sanitizeUsername(raw) {
 function computeLevelFromXp(xp) {
   return Math.max(1, Math.floor(Math.max(0, xp) / 500) + 1);
 }
+function getNormalizedUnlockedSkins(acc) {
+  const level = computeLevelFromXp(acc.xp);
+  const owned = new Set(DEFAULT_STARTER_SKINS);
+  if (Array.isArray(acc.unlockedSkins)) {
+    for (const id of acc.unlockedSkins) {
+      if (SKINS.some((s) => s.id === id)) owned.add(id);
+    }
+  }
+  for (const s of SKINS) {
+    if (level >= s.unlockLevel) {
+      owned.add(s.id);
+    }
+  }
+  return Array.from(owned);
+}
 function toAccountSummary(acc) {
+  const level = computeLevelFromXp(acc.xp);
   return {
     id: acc.id,
     username: acc.username,
@@ -1966,8 +2213,11 @@ function toAccountSummary(acc) {
     countryCode: acc.countryCode,
     skinId: acc.skinId,
     xp: acc.xp,
-    level: computeLevelFromXp(acc.xp),
+    level,
     coins: acc.coins,
+    unlockedSkins: getNormalizedUnlockedSkins(acc),
+    adRewardsCount: acc.adRewardsCount || 0,
+    adCoinsEarned: acc.adCoinsEarned || 0,
     gamesPlayed: acc.gamesPlayed,
     wins: acc.wins,
     winStreak: acc.winStreak,
@@ -2598,12 +2848,12 @@ function leaveCurrentRoom(client) {
 }
 function sanitizeWagerSettings(raw, roomKind = "private") {
   const enabled = roomKind === "wager" ? true : Boolean(raw?.enabled);
-  const entryFeeKes = typeof raw?.entryFeeKes === "number" && Number.isFinite(raw.entryFeeKes) ? Math.max(0, Math.min(1e5, Math.round(raw.entryFeeKes))) : roomKind === "wager" ? 100 : 0;
+  const entryFeeKes = typeof raw?.entryFeeKes === "number" && Number.isFinite(raw.entryFeeKes) ? Math.max(0, Math.min(1e5, Math.round(raw.entryFeeKes))) : roomKind === "wager" ? 0 : 0;
   const winRule = raw?.winRule === "target_pct" || raw?.winRule === "last_standing" || raw?.winRule === "timed_highest" ? raw.winRule : "timed_highest";
   const payoutSplit = raw?.payoutSplit === "top_two" || raw?.payoutSplit === "host_cut_10" || raw?.payoutSplit === "winner_all" ? raw.payoutSplit : "winner_all";
   return {
     enabled,
-    entryFeeKes: enabled ? Math.max(10, entryFeeKes || 100) : 0,
+    entryFeeKes: enabled ? entryFeeKes : 0,
     mpesaSendNumber: sanitizeMpesaDisplayPhone(raw?.mpesaSendNumber) || "0712 345 678",
     mpesaRecipientName: sanitizeName(raw?.mpesaRecipientName || "Room Admin"),
     winRule,
@@ -2871,6 +3121,9 @@ async function bootstrap() {
       skinId: sanitizeSkinId(body.skinId),
       xp: 0,
       coins: 150,
+      unlockedSkins: [...DEFAULT_STARTER_SKINS],
+      adRewardsCount: 0,
+      adCoinsEarned: 0,
       gamesPlayed: 0,
       wins: 0,
       winStreak: 0,
@@ -2916,7 +3169,12 @@ async function bootstrap() {
     if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
       token = authHeader.slice(7).trim();
     } else {
-      token = parseCookies(req)[SESSION_COOKIE_NAME] || "";
+      const cookieToken = parseCookies(req)[SESSION_COOKIE_NAME] || "";
+      if (cookieToken && !verifyMutationCsrf(req)) {
+        res.status(403).json({ error: "Invalid request origin" });
+        return;
+      }
+      token = cookieToken;
     }
     if (token) {
       const hashed = hashSessionToken(token);
@@ -2989,16 +3247,25 @@ async function bootstrap() {
     } else {
       account.winStreak = 0;
     }
-    const unlocked = new Set(account.achievements);
-    if (account.wins >= 1) unlocked.add("first_win");
-    if (territoryPct >= 50 || account.bestPct >= 50) unlocked.add("territory_50");
-    if (territoryPct >= 99.9 || won) {
-      if (territoryPct >= 99.9) unlocked.add("arena_sweep");
+    account.unlockedSkins = getNormalizedUnlockedSkins(account);
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: territoryPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount || 0
+    });
+    account.achievements = badgeEval.badges;
+    const badgeBonusCoins = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (badgeBonusCoins > 0) {
+      account.coins += badgeBonusCoins;
     }
-    if (account.bestWinStreak >= 3) unlocked.add("streak_3");
-    if (account.gamesPlayed >= 10) unlocked.add("veteran_10");
-    if (account.totalKills >= 10) unlocked.add("blade_10");
-    account.achievements = Array.from(unlocked);
     const record = {
       id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       mode,
@@ -3008,7 +3275,7 @@ async function bootstrap() {
       kills,
       won,
       xpEarned,
-      coinsEarned,
+      coinsEarned: coinsEarned + badgeBonusCoins,
       playedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     account.recentMatches = [record, ...account.recentMatches].slice(0, 15);
@@ -3029,7 +3296,105 @@ async function bootstrap() {
     }
     res.json({
       account: toAccountSummary(account),
-      matchRecord: record
+      matchRecord: record,
+      newBadges: badgeEval.newlyEarned
+    });
+  });
+  app.post("/api/auth/unlock-skill", (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: "Sign in required to purchase ranked skills" });
+      return;
+    }
+    const rawSkinId = typeof req.body?.skinId === "string" ? req.body.skinId.trim() : "";
+    const skin = SKINS.find((s) => s.id === rawSkinId);
+    if (!skin) {
+      res.status(400).json({ error: "Invalid fighter skin or skill" });
+      return;
+    }
+    const unlocked = getNormalizedUnlockedSkins(account);
+    const level = computeLevelFromXp(account.xp);
+    if (isSkinUnlockedInRanked(skin, unlocked, level)) {
+      account.unlockedSkins = unlocked;
+      account.skinId = skin.id;
+      writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+      res.json({ account: toAccountSummary(account), alreadyUnlocked: true });
+      return;
+    }
+    if (account.coins < skin.unlockPoints) {
+      res.status(400).json({
+        error: `Need ${skin.unlockPoints} points to unlock ${skin.name} (you have ${account.coins}).`
+      });
+      return;
+    }
+    account.coins -= skin.unlockPoints;
+    account.unlockedSkins = Array.from(/* @__PURE__ */ new Set([...unlocked, skin.id]));
+    account.skinId = skin.id;
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: account.bestPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount || 0
+    });
+    account.achievements = badgeEval.badges;
+    const bonus = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (bonus > 0) account.coins += bonus;
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+    res.json({
+      account: toAccountSummary(account),
+      newBadges: badgeEval.newlyEarned
+    });
+  });
+  app.post("/api/auth/claim-ad-reward", (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: "Sign in required" });
+      return;
+    }
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`ad_reward_${ip}`, 18, 60 * 6e4)) {
+      res.status(429).json({ error: "Hourly ad reward limit reached. Try again soon!" });
+      return;
+    }
+    const nowMs = Date.now();
+    if (account.lastAdRewardAt && nowMs - account.lastAdRewardAt < 2e4) {
+      res.status(429).json({ error: "Please wait a few seconds before claiming another ad bonus." });
+      return;
+    }
+    const coinsEarned = 150;
+    account.coins += coinsEarned;
+    account.adRewardsCount = (account.adRewardsCount || 0) + 1;
+    account.adCoinsEarned = (account.adCoinsEarned || 0) + coinsEarned;
+    account.lastAdRewardAt = nowMs;
+    account.unlockedSkins = getNormalizedUnlockedSkins(account);
+    const badgeEval = evaluateUnlockedBadges({
+      existing: account.achievements,
+      wins: account.wins,
+      bestPct: account.bestPct,
+      latestPct: account.bestPct,
+      bestScore: account.bestScore,
+      bestWinStreak: account.bestWinStreak,
+      gamesPlayed: account.gamesPlayed,
+      totalKills: account.totalKills,
+      unlockedSkinsCount: account.unlockedSkins.length,
+      totalSkinsCount: SKINS.length,
+      adRewardsCount: account.adRewardsCount
+    });
+    account.achievements = badgeEval.badges;
+    const badgeBonus = badgeEval.newlyEarned.reduce((sum, b) => sum + b.rewardCoins, 0);
+    if (badgeBonus > 0) account.coins += badgeBonus;
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+    res.json({
+      account: toAccountSummary(account),
+      coinsEarned: coinsEarned + badgeBonus,
+      newBadges: badgeEval.newlyEarned
     });
   });
   const server = http.createServer(app);
@@ -3558,6 +3923,31 @@ async function bootstrap() {
             if (!target) {
               sendJson(ws, { type: "mpesa_error", message: "Select a player currently in the room." });
               return;
+            }
+            if (room.sideBets.length >= 100) {
+              sendJson(ws, { type: "mpesa_error", message: "Betting slip limit reached for this room." });
+              return;
+            }
+            const isFreeBet = room.settings.wager.entryFeeKes === 0 || Number(msg.amountKes) === 0;
+            if (isFreeBet) {
+              room.sideBets.push({
+                id: `bet_${now}_${Math.random().toString(36).slice(2, 6)}`,
+                bettorId: client.id,
+                bettorName: client.name,
+                targetPlayerId: target.id,
+                targetPlayerName: target.name,
+                amountKes: 0,
+                phoneNumber: "FREE",
+                txCode: `FREE-${now.toString(36).toUpperCase().slice(-4)}`,
+                status: "approved",
+                createdAt: now
+              });
+              pushSystemChat(
+                room,
+                `${client.name} backed ${target.name} to win (Free Friendly Bet)!`
+              );
+              broadcastRoom(room, { type: "room_updated", room: getRoomInfo(room) });
+              break;
             }
             const amount = sanitizeKesAmount(msg.amountKes, 10, 5e4);
             const phone = sanitizePhoneNumber(msg.phoneNumber);

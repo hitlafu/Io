@@ -22,6 +22,8 @@ interface HowToPlayModalProps {
 
 interface SkillGuideEntry {
   id: SkinPowerId;
+  tierLabel: string;
+  unlockHint: string;
   title: string;
   tagline: string;
   image: string;
@@ -35,6 +37,8 @@ interface SkillGuideEntry {
 const SKILL_GUIDES: SkillGuideEntry[] = [
   {
     id: 'turbo_dash',
+    tierLabel: 'Tier 1 · Starter',
+    unlockHint: 'Free Lv.1 (or 120 Pts)',
     title: 'Turbo Dash',
     tagline: 'Blazing Velocity & Ramming Surge',
     image: '/src/assets/images/skill_turbo_dash.jpg',
@@ -42,25 +46,14 @@ const SKILL_GUIDES: SkillGuideEntry[] = [
     cooldown: '6.0s – 6.5s',
     duration: '1.8s',
     description:
-      'Launches your core forward at 1.9x top speed with thruster shockwaves. Any exposed enemy caught outside their border on impact is instantly shattered.',
+      'Starter skill unlocked right away! Launches your core forward at 1.9x top speed with thruster shockwaves. Any exposed enemy caught outside their border on impact is shattered.',
     tacticalTip:
       'Use when returning from a risky loop or chasing down a rival sneaking near your territory.',
   },
   {
-    id: 'nova_blast',
-    title: 'Nova Blast',
-    tagline: 'Radial Detonation & Instant Claim',
-    image: '/src/assets/images/skill_nova_blast.jpg',
-    accentColor: '#EC4899',
-    cooldown: '7.5s – 8.0s',
-    duration: 'Instant Ring',
-    description:
-      'Releases a concentrated shockwave around your ship that paints a circular territory zone in your color and eliminates any exposed enemies caught inside the blast radius.',
-    tacticalTip:
-      'Dive into crowded borders and double-tap or press E to steal turf and clear nearby challengers.',
-  },
-  {
     id: 'phase_shield',
+    tierLabel: 'Tier 2 · Tactical',
+    unlockHint: '250–340 Pts or Lv.2',
     title: 'Phase Shield',
     tagline: 'Unbreakable Trail Barrier',
     image: '/src/assets/images/skill_phase_shield.jpg',
@@ -74,6 +67,8 @@ const SKILL_GUIDES: SkillGuideEntry[] = [
   },
   {
     id: 'magnet_claim',
+    tierLabel: 'Tier 3 · Rare',
+    unlockHint: '500–620 Pts or Lv.3',
     title: 'Magnet Claim',
     tagline: 'Gravitational Wide-Band Capture',
     image: '/src/assets/images/skill_magnet_claim.jpg',
@@ -86,7 +81,24 @@ const SKILL_GUIDES: SkillGuideEntry[] = [
       'Sweep along long borders to double your captured acreage per excursion without traveling farther.',
   },
   {
+    id: 'frost_freeze',
+    tierLabel: 'Tier 3 · Rare Control',
+    unlockHint: '760–900 Pts or Lv.4',
+    title: 'Frost Freeze',
+    tagline: 'Cryo Stasis Aura',
+    image: '/src/assets/images/skill_frost_freeze.jpg',
+    accentColor: '#22D3EE',
+    cooldown: '8.0s',
+    duration: '2.5s',
+    description:
+      'Unleashes an expanding sub-zero pulse that slows every rival within range by 45% while accelerating your own ship.',
+    tacticalTip:
+      'Freeze faster attackers trying to race your trail back home, then loop around to cut their slowed path.',
+  },
+  {
     id: 'blink_warp',
+    tierLabel: 'Tier 4 · Epic',
+    unlockHint: '1,150–1,350 Pts or Lv.5',
     title: 'Blink Warp',
     tagline: 'Quantum Forward Teleport',
     image: '/src/assets/images/skill_blink_warp.jpg',
@@ -99,17 +111,19 @@ const SKILL_GUIDES: SkillGuideEntry[] = [
       'Aim straight back at your home edge when threatened—Blink Warp snaps you across the border cleanly.',
   },
   {
-    id: 'frost_freeze',
-    title: 'Frost Freeze',
-    tagline: 'Cryo Stasis Aura',
-    image: '/src/assets/images/skill_frost_freeze.jpg',
-    accentColor: '#22D3EE',
-    cooldown: '8.0s',
-    duration: '2.5s',
+    id: 'nova_blast',
+    tierLabel: 'Tier 5 · Mythic Apex',
+    unlockHint: '1,550–2,000 Pts or Lv.6',
+    title: 'Nova Blast',
+    tagline: 'Radial Detonation & Instant Claim',
+    image: '/src/assets/images/skill_nova_blast.jpg',
+    accentColor: '#EC4899',
+    cooldown: '7.5s – 8.0s',
+    duration: 'Instant Ring',
     description:
-      'Unleashes an expanding sub-zero pulse that slows every rival within range by 45% while accelerating your own ship.',
+      'The strongest Apex skill! Releases a concentrated shockwave around your ship that paints a circular territory zone in your color and eliminates exposed enemies inside the blast radius.',
     tacticalTip:
-      'Freeze faster attackers trying to race your trail back home, then loop around to cut their slowed path.',
+      'Dive into crowded borders and double-tap or press E to steal turf and clear nearby challengers.',
   },
 ];
 
@@ -277,9 +291,17 @@ export const HowToPlayModal: React.FC<HowToPlayModalProps> = ({
                         className="absolute inset-0"
                         style={{
                           background:
-                            'linear-gradient(180deg, rgba(8,12,23,0.08) 0%, rgba(8,12,23,0.88) 100%)',
+                            'linear-gradient(180deg, rgba(8,12,23,0.12) 0%, rgba(8,12,23,0.88) 100%)',
                         }}
                       />
+                      <div className="absolute top-2.5 right-3 left-3 flex items-center justify-between gap-2">
+                        <span className="rounded-lg bg-slate-950/75 px-2 py-0.5 text-[10px] font-extrabold text-amber-300 backdrop-blur-xs">
+                          {skill.tierLabel}
+                        </span>
+                        <span className="rounded-lg bg-emerald-500/85 px-2 py-0.5 font-mono-num text-[10px] font-extrabold text-slate-950">
+                          {skill.unlockHint} · Private Free
+                        </span>
+                      </div>
                       <div className="absolute right-3 bottom-3 left-3 flex items-end justify-between gap-2">
                         <div>
                           <div className="font-display text-base font-extrabold text-white">

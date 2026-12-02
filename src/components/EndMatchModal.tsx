@@ -1,8 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw, Home, Trophy, Settings, Crown, Banknote, Coins, Sparkles } from 'lucide-react';
+import {
+  RotateCcw,
+  Home,
+  Trophy,
+  Settings,
+  Crown,
+  Banknote,
+  Coins,
+  Sparkles,
+  Tv,
+  Award,
+} from 'lucide-react';
 import { motion } from 'motion/react';
 import { getCountryByCode } from '../shared/countries';
 import { getSkinById } from '../shared/skins';
+import { BadgeMeta } from '../shared/badges';
 import { MatchSummary } from '../shared/types';
 import { SkinAvatarSvg } from '../game/SkinAvatarSvg';
 import { soundEngine } from '../game/audio';
@@ -67,7 +79,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
 interface EndMatchModalProps {
   summary: MatchSummary;
-  lastRewards?: { xpEarned: number; coinsEarned: number } | null;
+  lastRewards?: { xpEarned: number; coinsEarned: number; newBadges?: BadgeMeta[] } | null;
+  adBoostClaimed?: boolean;
+  onWatchRewardedAd?: () => void;
   onPlayAgain: () => void;
   onOpenLeaderboard: () => void;
   onExitToMenu: () => void;
@@ -76,6 +90,8 @@ interface EndMatchModalProps {
 export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   summary,
   lastRewards = null,
+  adBoostClaimed = false,
+  onWatchRewardedAd,
   onPlayAgain,
   onOpenLeaderboard,
   onExitToMenu,
@@ -100,6 +116,7 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   );
   const xpEarned = lastRewards?.xpEarned ?? fallbackXp;
   const coinsEarned = lastRewards?.coinsEarned ?? fallbackCoins;
+  const newBadges = lastRewards?.newBadges || [];
 
   useEffect(() => {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -242,13 +259,48 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
           <div className="mt-3 flex items-center justify-center gap-3">
             <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 font-mono-num text-xs font-extrabold text-amber-300">
               <Coins className="h-4 w-4 text-amber-400" />
-              <span>+{coinsEarned}</span>
+              <span>+{coinsEarned} Pts</span>
             </div>
             <div className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300/35 bg-violet-500/20 px-3 py-1.5 font-mono-num text-xs font-extrabold text-violet-200">
               <Sparkles className="h-4 w-4 text-cyan-300" />
               <span>+{xpEarned} XP</span>
             </div>
           </div>
+
+          {/* Newly Unlocked Badges Strip */}
+          {newBadges.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+              {newBadges.map((b) => (
+                <span
+                  key={b.id}
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-200"
+                >
+                  <Award className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Badge: {b.label} (+{b.rewardCoins})</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Rewarded Ad Bonus Button */}
+          {onWatchRewardedAd && !adBoostClaimed && (
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playUiClick();
+                onWatchRewardedAd();
+              }}
+              className="mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300/40 bg-gradient-to-b from-emerald-400 to-emerald-600 px-4 font-display text-xs font-extrabold text-white shadow-[0_3px_0_#047857] transition-all hover:brightness-105"
+            >
+              <Tv className="h-4 w-4" />
+              <span>Watch Quick Ad → +150 Bonus Points</span>
+            </button>
+          )}
+          {adBoostClaimed && (
+            <div className="mt-2.5 text-xs font-bold text-emerald-300">
+              +150 Ad Bonus Points added to your account!
+            </div>
+          )}
         </div>
 
         {/* Multiplayer Winner Spotlight if another player won */}

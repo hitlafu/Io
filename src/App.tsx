@@ -44,7 +44,8 @@ import {
 } from './shared/types';
 import { getCountryByCode } from './shared/countries';
 import { ARENA_SHAPES, getMapById, MAPS } from './shared/maps';
-import { getSkinById, SKINS } from './shared/skins';
+import { getSkinById, isSkinUnlockedInRanked, SKINS } from './shared/skins';
+import { BadgeMeta } from './shared/badges';
 import {
   loadProfile,
   loadSettings,
@@ -56,14 +57,19 @@ import { SkinAvatarSvg } from './game/SkinAvatarSvg';
 import { RoomVoiceClient, VoiceSignalPayload } from './game/voice';
 import { saveOfflineScore, useOnlineStatus } from './game/usePwa';
 import {
+  claimGuestAdReward,
+  claimServerAdReward,
   fetchCurrentAccount,
   getLevelProgress,
   GuestStats,
   loadGuestStats,
   recordGuestMatch,
   recordServerMatch,
+  unlockGuestSkill,
+  unlockServerSkill,
   updateServerProfile,
 } from './game/account';
+import { AdPlacementKind, ensureAdSenseLoaded } from './game/ads';
 import { VoiceControlState } from './components/CommsWidget';
 import { GameArena } from './components/GameArena';
 import { LoadingScreen } from './components/LoadingScreen';
@@ -77,6 +83,8 @@ import { EndMatchModal, PauseModal } from './components/EndMatchModal';
 import { PlanetWorld3D } from './components/PlanetWorld3D';
 import { ProfileModal } from './components/ProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { AdInterstitialModal } from './components/AdInterstitialModal';
+import { AdBanner } from './components/AdBanner';
 
 type ScreenState = 'LOADING' | 'TITLE' | 'LOBBY' | 'PLAYING_SOLO' | 'PLAYING_MP';
 
@@ -94,6 +102,7 @@ export default function App() {
   const [lastMatchRewards, setLastMatchRewards] = useState<{
     xpEarned: number;
     coinsEarned: number;
+    newBadges?: BadgeMeta[];
   } | null>(null);
   const authTokenRef = useRef<string | null>(null);
   const accountRef = useRef<PlayerAccountSummary | null>(null);
@@ -101,6 +110,14 @@ export default function App() {
   accountRef.current = account;
 
   const [guideInitialTab, setGuideInitialTab] = useState<'rules' | 'skills'>('rules');
+  const [skinsModalMode, setSkinsModalMode] = useState<'ranked' | 'private'>('ranked');
+  const [privateSkinId, setPrivateSkinId] = useState<string>(() => loadProfile().skinId);
+  const [activeAd, setActiveAd] = useState<{
+    kind: AdPlacementKind;
+    matchWon?: boolean;
+    onAfter?: () => void;
+  } | null>(null);
+  const [adBoostClaimed, setAdBoostClaimed] = useState(false);
 
   // Solo match options
   const [soloMapId, setSoloMapId] = useState<MapId>('ocean');
@@ -129,8 +146,8 @@ export default function App() {
   const [publicRooms, setPublicRooms] = useState<RoomInfo[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
 
-  // M-Pesa Wager Room quick-setup state
-  const [wagerEntryKes, setWagerEntryKes] = useState('100');
+  // Betting / M-Pesa Wager Room quick-setup state (0 KES = Free Friendly Betting)
+  const [wagerEntryKes, setWagerEntryKes] = useState('0');
   const [wagerPhone, setWagerPhone] = useState('0712 345 678');
   const [wagerRecipient, setWagerRecipient] = useState(() => loadProfile().name || 'Room Admin');
   const [wagerWinRule, setWagerWinRule] = useState<WagerWinRule>('timed_highest');
@@ -235,6 +252,7 @@ export default function App() {
   }, [screen, fetchPublicRooms]);
 
   useEffect(() => {
+    ensureAdSenseLoaded();
     fetchCurrentAccount(null)
       .then((acc) => {
         if (acc) {
@@ -339,6 +357,7 @@ export default function App() {
             setLastMatchRewards({
               xpEarned: res.matchRecord.xpEarned,
               coinsEarned: res.matchRecord.coinsEarned,
+              newBadges: res.newBadges,
             });
             return;
           }
@@ -359,6 +378,7 @@ export default function App() {
       setLastMatchRewards({
         xpEarned: guestRes.xpEarned,
         coinsEarned: guestRes.coinsEarned,
+        newBadges: guestRes.newBadges,
       });
 
       if (summary.score > 0 && navigator.onLine) {
@@ -367,6 +387,46 @@ export default function App() {
     },
     [submitLeaderboardScore]
   );
+
+  const handleUnlockRankedSkill = useCallback(async (skinId: string) => {
+    if (accountRef.current) {
+      const res = await unlockServerSkill(authTokenRef.current, skinId);
+      setAccount(res.account);
+      setProfile((prev) => {
+        const next = { ...prev, skinId: res.account.skinId };
+        saveProfile(next);
+        return next;
+      });
+      return;
+    }
+    const guestRes = unlockGuestSkill(skinId);
+    if (guestRes.error) {
+      throw new Error(guestRes.error);
+    }
+    setGuestStats(guestRes.stats);
+    setProfile((prev) => {
+      const next = { ...prev, skinId };
+      saveProfile(next);
+      return next;
+    });
+  }, []);
+
+  const handleClaimRewardedAd = useCallback(async () => {
+    if (accountRef.current) {
+      try {
+        const res = await claimServerAdReward(authTokenRef.current);
+        setAccount(res.account);
+        setAdBoostClaimed(true);
+        return;
+      } catch {
+        // fallback or cooldown ignored cleanly
+        return;
+      }
+    }
+    const res = claimGuestAdReward();
+    setGuestStats(res.stats);
+    setAdBoostClaimed(true);
+  }, []);
 
   // WebSocket connection manager
   const ensureSocket = useCallback((): Promise<WebSocket> => {
@@ -484,7 +544,9 @@ export default function App() {
               setInitialMpWorld(msg.world);
               latestWorldTickRef.current = msg.world;
               pendingMpTicksRef.current = [];
+              setAdBoostClaimed(false);
               setScreen('PLAYING_MP');
+              setActiveAd({ kind: 'match_start' });
               break;
             }
             case 'world_tick':
@@ -554,10 +616,15 @@ export default function App() {
                 payoutSummary: msg.payoutSummary,
                 entryFeeKes: msg.entryFeeKes,
               };
-              setMatchSummary(summary);
               if (local) {
                 recordMatchOutcome(summary);
               }
+              setAdBoostClaimed(false);
+              setActiveAd({
+                kind: 'match_end',
+                matchWon: summary.won,
+                onAfter: () => setMatchSummary(summary),
+              });
               break;
             }
           }
@@ -600,14 +667,14 @@ export default function App() {
             code,
             name: profile.name.trim() || 'Player',
             countryCode: profile.countryCode,
-            skinId: profile.skinId,
+            skinId: privateSkinId,
           })
         );
       } catch (err) {
         setMpError((err as Error).message);
       }
     },
-    [ensureSocket, joinCode, profile.countryCode, profile.name, profile.skinId]
+    [ensureSocket, joinCode, privateSkinId, profile.countryCode, profile.name]
   );
 
   // Auto-join if ?room=CODE in URL after loading
@@ -626,13 +693,15 @@ export default function App() {
     soundEngine.playUiClick();
     setMatchSummary(null);
     setPaused(false);
+    setAdBoostClaimed(false);
     setSoloMatchKey((k) => k + 1);
     setScreen('PLAYING_SOLO');
+    setActiveAd({ kind: 'match_start' });
   }, []);
 
   // Enter / Space shortcut on Title Screen
   useEffect(() => {
-    if (screen !== 'TITLE' || openModal !== 'none') return;
+    if (screen !== 'TITLE' || openModal !== 'none' || activeAd !== null) return;
     const onKey = (e: KeyboardEvent) => {
       const activeTag = document.activeElement?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
@@ -643,7 +712,17 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [screen, openModal, handleStartSolo]);
+  }, [screen, openModal, activeAd, handleStartSolo]);
+
+  const activeStatsSnapshot = account || guestStats;
+  const activeLevelSnapshot = getLevelProgress(activeStatsSnapshot.xp).level;
+  const rankedSkinId = isSkinUnlockedInRanked(
+    getSkinById(profile.skinId),
+    activeStatsSnapshot.unlockedSkins,
+    activeLevelSnapshot
+  )
+    ? profile.skinId
+    : SKINS[0].id;
 
   const handleQuickMatch = async () => {
     soundEngine.playUiClick();
@@ -655,7 +734,7 @@ export default function App() {
           type: 'quick_match',
           name: profile.name.trim() || 'Player',
           countryCode: profile.countryCode,
-          skinId: profile.skinId,
+          skinId: rankedSkinId,
           mapId: soloMapId,
           arenaShape: soloShape,
         })
@@ -677,7 +756,7 @@ export default function App() {
           type: 'create_room',
           name: profile.name.trim() || 'Player',
           countryCode: profile.countryCode,
-          skinId: profile.skinId,
+          skinId: privateSkinId,
           mapId: soloMapId,
           arenaShape: soloShape,
           roomKind: 'private',
@@ -702,7 +781,7 @@ export default function App() {
           type: 'create_room',
           name: profile.name.trim() || 'Player',
           countryCode: profile.countryCode,
-          skinId: profile.skinId,
+          skinId: privateSkinId,
           mapId: soloMapId,
           arenaShape: soloShape,
           roomKind: 'wager',
@@ -710,7 +789,7 @@ export default function App() {
           botCount: 0,
           wager: {
             enabled: true,
-            entryFeeKes: Math.max(10, Math.min(100000, Number(wagerEntryKes) || 100)),
+            entryFeeKes: Math.max(0, Math.min(100000, Math.round(Number(wagerEntryKes) || 0))),
             mpesaSendNumber: wagerPhone.trim() || '0712 345 678',
             mpesaRecipientName: wagerRecipient.trim() || profile.name.trim() || 'Room Admin',
             winRule: wagerWinRule,
@@ -953,8 +1032,13 @@ export default function App() {
 
   const handleSoloMatchEnd = (summary: MatchSummary) => {
     setLastMatchRewards(null);
-    setMatchSummary(summary);
+    setAdBoostClaimed(false);
     recordMatchOutcome(summary);
+    setActiveAd({
+      kind: 'match_end',
+      matchWon: summary.won,
+      onAfter: () => setMatchSummary(summary),
+    });
   };
 
   const handleToggleMute = () => {
@@ -962,12 +1046,12 @@ export default function App() {
     updateSettings(next);
   };
 
-  const activeSkin = getSkinById(profile.skinId);
+  const activeStats = account || guestStats;
+  const xpProgress = getLevelProgress(activeStats.xp);
+  const activeSkin = getSkinById(rankedSkinId);
   const selectedCountry = getCountryByCode(profile.countryCode);
   const activeMap = getMapById(soloMapId);
   const reducedMotion = useReducedMotion();
-  const activeStats = account || guestStats;
-  const xpProgress = getLevelProgress(activeStats.xp);
 
   const stepSoloPlanet = (delta: number) => {
     soundEngine.playUiClick();
@@ -1184,11 +1268,11 @@ export default function App() {
                       className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/20"
                       style={{ backgroundColor: `${activeSkin.fill}28` }}
                     >
-                      <SkinAvatarSvg skinId={profile.skinId} size={34} />
+                      <SkinAvatarSvg skinId={rankedSkinId} size={34} />
                     </div>
                     <div className="min-w-0">
                       <div className="truncate font-display text-sm font-extrabold text-white">
-                        {activeSkin.name}
+                        {activeSkin.name} · Tier {activeSkin.powerTier}
                       </div>
                       <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
                         <Sparkles className="h-3 w-3 shrink-0" />
@@ -1200,12 +1284,13 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       soundEngine.playUiClick();
+                      setSkinsModalMode('ranked');
                       setOpenModal('skins');
                     }}
                     className="inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-violet-300/30 bg-violet-600/40 px-3 text-xs font-bold text-white transition-colors hover:bg-violet-500/60"
                   >
                     <Palette className="h-3.5 w-3.5 text-amber-300" />
-                    <span>Skins ({SKINS.length})</span>
+                    <span>Skills Shop</span>
                   </button>
                 </div>
 
@@ -1320,11 +1405,22 @@ export default function App() {
                       className="flex h-13 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-amber-200/40 bg-[#261160]/95 px-3 font-display text-xs font-extrabold text-amber-300 shadow-[0_4px_0_#130638] transition-all hover:bg-[#32177D] active:translate-y-0.5 disabled:opacity-50 sm:col-span-2"
                     >
                       <Banknote className="h-4 w-4 shrink-0 text-emerald-400" />
-                      <span>M-Pesa Bet</span>
+                      <span>Bet Arena</span>
                     </button>
                   </div>
                 </div>
               </motion.div>
+            </div>
+
+            {/* Sponsor Banner + Rewarded Points Ad */}
+            <div className="mx-auto w-full max-w-3xl">
+              <AdBanner
+                onWatchRewardedAd={() =>
+                  setActiveAd({
+                    kind: 'rewarded_boost',
+                  })
+                }
+              />
             </div>
 
             {/* Bottom 4-Tile Arcade Navigation Dock */}
@@ -1416,6 +1512,10 @@ export default function App() {
           onReviewMpesaClaim={handleReviewMpesaClaim}
           onReviewSideBet={handleReviewSideBet}
           onHostSeedStake={handleHostSeedStake}
+          onOpenPrivateSkins={() => {
+            setSkinsModalMode('private');
+            setOpenModal('skins');
+          }}
           onStartMatch={() => {
             if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && adminTokenRef.current) {
               wsRef.current.send(
@@ -1439,15 +1539,15 @@ export default function App() {
           arenaShape={soloShape}
           playerName={profile.name.trim() || 'Player'}
           countryCode={profile.countryCode}
-          skinId={profile.skinId}
+          skinId={rankedSkinId}
           settings={settings}
           arenaSize={soloSize}
           speedMode="normal"
           matchMode={soloMode}
           botCount={soloSize === 'compact' ? 5 : soloSize === 'grand' ? 10 : 7}
-          paused={paused || openModal !== 'none'}
+          paused={paused || openModal !== 'none' || activeAd !== null}
           onTogglePause={() => {
-            if (!matchSummary) setPaused((p) => !p);
+            if (!matchSummary && !activeAd) setPaused((p) => !p);
           }}
           onToggleMute={handleToggleMute}
           onMatchEnd={handleSoloMatchEnd}
@@ -1460,7 +1560,7 @@ export default function App() {
           mode="multiplayer"
           playerName={profile.name.trim() || 'Player'}
           countryCode={profile.countryCode}
-          skinId={profile.skinId}
+          skinId={roomInfo?.settings.roomKind !== 'public' ? privateSkinId : rankedSkinId}
           settings={settings}
           localPlayerId={localMpId}
           room={roomInfo}
@@ -1496,9 +1596,9 @@ export default function App() {
               wsRef.current.send(JSON.stringify({ type: 'respawn' }));
             }
           }}
-          paused={paused || openModal !== 'none'}
+          paused={paused || openModal !== 'none' || activeAd !== null}
           onTogglePause={() => {
-            if (!matchSummary) setPaused((p) => !p);
+            if (!matchSummary && !activeAd) setPaused((p) => !p);
           }}
           onToggleMute={handleToggleMute}
           onMatchEnd={() => {}}
@@ -1506,7 +1606,7 @@ export default function App() {
       )}
 
       {/* Pause Modal */}
-      {paused && (screen === 'PLAYING_SOLO' || screen === 'PLAYING_MP') && !matchSummary && openModal === 'none' && (
+      {paused && (screen === 'PLAYING_SOLO' || screen === 'PLAYING_MP') && !matchSummary && openModal === 'none' && !activeAd && (
         <PauseModal
           onResume={() => setPaused(false)}
           onOpenSettings={() => setOpenModal('settings')}
@@ -1526,6 +1626,8 @@ export default function App() {
         <EndMatchModal
           summary={matchSummary}
           lastRewards={lastMatchRewards}
+          adBoostClaimed={adBoostClaimed}
+          onWatchRewardedAd={() => setActiveAd({ kind: 'rewarded_boost' })}
           onPlayAgain={() => {
             setMatchSummary(null);
             if (matchSummary.mode === 'multiplayer') {
@@ -1582,7 +1684,11 @@ export default function App() {
             setAuthToken(null);
             setAccount(null);
           }}
-          onOpenSkins={() => setOpenModal('skins')}
+          onOpenSkins={() => {
+            setSkinsModalMode('ranked');
+            setOpenModal('skins');
+          }}
+          onWatchRewardedAd={() => setActiveAd({ kind: 'rewarded_boost' })}
           onClose={() => setOpenModal('none')}
         />
       )}
@@ -1820,8 +1926,30 @@ export default function App() {
 
       {openModal === 'skins' && (
         <SkinsModal
-          selectedSkinId={profile.skinId}
-          onSelectSkin={(skinId) => updateProfile(profile.name, profile.countryCode, skinId)}
+          mode={skinsModalMode}
+          selectedSkinId={skinsModalMode === 'private' ? privateSkinId : rankedSkinId}
+          coins={activeStats.coins}
+          playerLevel={xpProgress.level}
+          unlockedSkins={activeStats.unlockedSkins}
+          onSelectSkin={(skinId) => {
+            if (skinsModalMode === 'private') {
+              setPrivateSkinId(skinId);
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: 'update_player',
+                    name: profile.name.trim() || 'Player',
+                    countryCode: profile.countryCode,
+                    skinId,
+                  })
+                );
+              }
+            } else {
+              updateProfile(profile.name, profile.countryCode, skinId);
+            }
+          }}
+          onUnlockSkill={handleUnlockRankedSkill}
+          onWatchAdForCoins={() => setActiveAd({ kind: 'rewarded_boost' })}
           onClose={() => setOpenModal('none')}
         />
       )}
@@ -1859,19 +1987,19 @@ export default function App() {
       )}
 
       {openModal === 'wager_create' && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-3 sm:p-4">
-          <div className="scroll-touch flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09041A]/80 p-3 backdrop-blur-xs sm:p-4">
+          <div className="scroll-touch flex max-h-[92dvh] w-full max-w-md flex-col overflow-y-auto rounded-3xl border border-violet-300/25 bg-gradient-to-b from-[#231156] via-[#170B3D] to-[#11072F] p-5 text-white shadow-2xl sm:p-6">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-300">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
                   <Banknote className="h-5 w-5" />
                 </span>
                 <div>
-                  <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                    Create M-Pesa Wager Arena
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    Create Betting Arena
                   </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Admin-controlled stakes, live bets & paid player spots
+                  <p className="text-[11px] text-violet-200/80">
+                    Free friendly betting (0 KES) or optional M-Pesa stakes
                   </p>
                 </div>
               </div>
@@ -1879,30 +2007,62 @@ export default function App() {
                 type="button"
                 onClick={() => setOpenModal('none')}
                 aria-label="Close wager setup"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/8 text-violet-200 hover:bg-white/15"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="mt-4 space-y-3">
+              {/* Quick Mode Presets: Free Betting vs M-Pesa Stakes */}
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0D0526] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setWagerEntryKes('0');
+                  }}
+                  className={`h-9 rounded-lg text-xs font-extrabold transition-colors ${
+                    Number(wagerEntryKes) === 0
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-violet-200/80 hover:text-white'
+                  }`}
+                >
+                  Free Betting (0 KES)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    if (Number(wagerEntryKes) === 0) setWagerEntryKes('100');
+                  }}
+                  className={`h-9 rounded-lg text-xs font-extrabold transition-colors ${
+                    Number(wagerEntryKes) > 0
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-violet-200/80 hover:text-white'
+                  }`}
+                >
+                  M-Pesa Stakes
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Entry Fee (KES)
+                  <label className="mb-1 block text-xs font-semibold text-violet-200">
+                    Entry Fee (0 = Free)
                   </label>
                   <input
                     type="number"
-                    min={10}
+                    min={0}
                     max={100000}
                     value={wagerEntryKes}
                     onChange={(e) => setWagerEntryKes(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-num text-sm font-bold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-[#120732] px-3 font-mono-num text-sm font-bold text-white outline-none focus:border-amber-400"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Your M-Pesa Number
+                  <label className="mb-1 block text-xs font-semibold text-violet-200">
+                    Admin M-Pesa Number
                   </label>
                   <input
                     type="tel"
@@ -1910,13 +2070,13 @@ export default function App() {
                     value={wagerPhone}
                     onChange={(e) => setWagerPhone(e.target.value)}
                     placeholder="0712 345 678"
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-num text-sm font-bold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    className="h-10 w-full rounded-xl border border-white/15 bg-[#120732] px-3 font-mono-num text-sm font-bold text-white outline-none focus:border-amber-400"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <label className="mb-1 block text-xs font-semibold text-violet-200">
                   M-Pesa Recipient / Till Name
                 </label>
                 <input
@@ -1924,12 +2084,12 @@ export default function App() {
                   maxLength={20}
                   value={wagerRecipient}
                   onChange={(e) => setWagerRecipient(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  className="h-10 w-full rounded-xl border border-white/15 bg-[#120732] px-3 text-sm font-semibold text-white outline-none focus:border-amber-400"
                 />
               </div>
 
               <div>
-                <div className="mb-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <div className="mb-1 text-xs font-semibold text-violet-200">
                   Win Condition
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1949,8 +2109,8 @@ export default function App() {
                       }}
                       className={`h-9 rounded-xl border text-xs font-bold transition-colors ${
                         wagerWinRule === r.id
-                          ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                          : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-white/15 bg-[#120732] text-violet-200 hover:bg-white/10'
                       }`}
                     >
                       {r.label}
@@ -1960,7 +2120,7 @@ export default function App() {
               </div>
 
               <div>
-                <div className="mb-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <div className="mb-1 text-xs font-semibold text-violet-200">
                   Prize Pot Split
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1980,8 +2140,8 @@ export default function App() {
                       }}
                       className={`h-9 rounded-xl border text-xs font-bold transition-colors ${
                         wagerSplit === sp.id
-                          ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-300'
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                          : 'border-white/15 bg-[#120732] text-violet-200 hover:bg-white/10'
                       }`}
                     >
                       {sp.label}
@@ -1997,9 +2157,9 @@ export default function App() {
                     soundEngine.playUiClick();
                     setWagerAdminPlays((v) => !v);
                   }}
-                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#120732] px-2.5 text-xs font-bold text-white hover:bg-white/10"
                 >
-                  <Crown className="h-3.5 w-3.5 text-amber-500" />
+                  <Crown className="h-3.5 w-3.5 text-amber-400" />
                   <span>{wagerAdminPlays ? 'Play + Admin' : 'Referee Only'}</span>
                 </button>
                 <button
@@ -2008,15 +2168,15 @@ export default function App() {
                     soundEngine.playUiClick();
                     setWagerListedPublic((v) => !v);
                   }}
-                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#120732] px-2.5 text-xs font-bold text-white hover:bg-white/10"
                 >
                   {wagerListedPublic ? (
                     <>
-                      <Globe className="h-3.5 w-3.5 text-emerald-500" /> Listed Publicly
+                      <Globe className="h-3.5 w-3.5 text-emerald-400" /> Listed Publicly
                     </>
                   ) : (
                     <>
-                      <Lock className="h-3.5 w-3.5 text-amber-500" /> Code-Only
+                      <Lock className="h-3.5 w-3.5 text-amber-400" /> Code-Only
                     </>
                   )}
                 </button>
@@ -2026,10 +2186,10 @@ export default function App() {
             <button
               type="button"
               onClick={handleCreateWagerRoom}
-              className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-amber-500 text-sm font-bold text-slate-950 transition-colors hover:bg-amber-400"
+              className="mt-5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-amber-200/40 bg-gradient-to-b from-amber-300 to-orange-500 font-display text-sm font-extrabold text-slate-950 shadow-[0_4px_0_#B45309] transition-all hover:brightness-105"
             >
               <Banknote className="h-4 w-4" />
-              <span>Open Wager Lobby</span>
+              <span>Open Betting Arena</span>
             </button>
           </div>
         </div>
@@ -2039,6 +2199,23 @@ export default function App() {
         <HowToPlayModal
           initialTab={guideInitialTab}
           onClose={() => setOpenModal('none')}
+        />
+      )}
+
+      {/* Launch / Win / Loss / Rewarded Ad Interstitial Overlay */}
+      {activeAd && (
+        <AdInterstitialModal
+          kind={activeAd.kind}
+          matchWon={activeAd.matchWon}
+          onComplete={(rewarded) => {
+            const after = activeAd.onAfter;
+            const kind = activeAd.kind;
+            setActiveAd(null);
+            if (kind === 'rewarded_boost' && rewarded) {
+              handleClaimRewardedAd();
+            }
+            if (after) after();
+          }}
         />
       )}
     </div>

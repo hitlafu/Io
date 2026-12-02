@@ -63,9 +63,11 @@ interface LobbyModalProps {
     txCode: string
   ) => void;
   onAdminCommand: (cmd: AdminCommandPayload) => void;
+  onSetSeatPayment: (targetPlayerId: string, paid: boolean, amountKes?: number) => void;
   onReviewMpesaClaim: (claimId: string, decision: 'approve' | 'reject') => void;
   onReviewSideBet: (betId: string, decision: 'approve' | 'reject') => void;
   onHostSeedStake: (amountKes?: number) => void;
+  onRetryVoicePlayback?: () => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
 }
@@ -87,9 +89,11 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   onTriggerStkPush,
   onSubmitSideBet,
   onAdminCommand,
+  onSetSeatPayment,
   onReviewMpesaClaim,
   onReviewSideBet,
   onHostSeedStake,
+  onRetryVoicePlayback,
   onStartMatch,
   onLeaveRoom,
 }) => {
@@ -150,12 +154,12 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   const localPlayer = room.players.find((p) => p.id === localPlayerId);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-2.5 sm:p-4">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#09041A]/75 p-2.5 backdrop-blur-xs sm:p-4">
       <motion.div
         initial={reducedMotion ? undefined : { opacity: 0, scale: 0.97, y: 12 }}
         animate={reducedMotion ? undefined : { opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-        className="flex max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/15 dark:bg-slate-900"
+        className="flex max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-violet-300/25 bg-white shadow-2xl dark:bg-[#170B3D]"
       >
         {/* Header */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 px-4 py-3 sm:px-5 sm:py-4 dark:border-slate-800">
@@ -331,13 +335,14 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   {room.players.length} / {room.maxPlayers || MAX_ROOM_PLAYERS}
                 </span>
               </div>
-              <div className="space-y-2">
+              <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
                 {room.players.map((p) => {
                   const country = getCountryByCode(p.countryCode);
+                  const isPaid = p.seatStatus === 'paid';
                   return (
                     <div
                       key={p.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900"
+                      className="flex items-center justify-between gap-2 px-3 py-2.5"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <SkinAvatarSvg skinId={p.skinId} size={28} className="shrink-0" />
@@ -354,25 +359,47 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
                       <div className="flex shrink-0 items-center gap-1.5">
                         {wagerEnabled && room.settings.wager.entryFeeKes > 0 && !p.isAdmin && (
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 font-mono-num text-[10px] font-bold ${
-                              p.seatStatus === 'paid'
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          isAdmin ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playUiClick();
+                                onSetSeatPayment(
+                                  p.id,
+                                  !isPaid,
+                                  room.settings.wager.entryFeeKes || 100
+                                );
+                              }}
+                              title={isPaid ? 'Click to mark unpaid' : 'Click to confirm paid'}
+                              className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 font-mono-num text-[11px] font-bold transition-colors ${
+                                isPaid
+                                  ? 'bg-emerald-500/15 text-emerald-700 hover:bg-red-500/15 hover:text-red-600 dark:text-emerald-300 dark:hover:text-red-300'
+                                  : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                              }`}
+                            >
+                              {isPaid ? `Paid ${p.paidAmountKes}` : 'Confirm Paid'}
+                            </button>
+                          ) : (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 font-mono-num text-[10px] font-bold ${
+                                p.seatStatus === 'paid'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : p.seatStatus === 'pending_review'
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : p.seatStatus === 'rejected'
+                                  ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {p.seatStatus === 'paid'
+                                ? `Paid ${p.paidAmountKes}`
                                 : p.seatStatus === 'pending_review'
-                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                ? 'Pending'
                                 : p.seatStatus === 'rejected'
-                                ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            {p.seatStatus === 'paid'
-                              ? `Paid ${p.paidAmountKes}`
-                              : p.seatStatus === 'pending_review'
-                              ? 'Pending'
-                              : p.seatStatus === 'rejected'
-                              ? 'Declined'
-                              : 'Unpaid'}
-                          </span>
+                                ? 'Declined'
+                                : 'Unpaid'}
+                            </span>
+                          )
                         )}
 
                         {p.isAdmin && (
@@ -861,6 +888,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   <AdminConsole
                     room={room}
                     onAdminCommand={onAdminCommand}
+                    onSetSeatPayment={onSetSeatPayment}
                     onReviewMpesaClaim={onReviewMpesaClaim}
                     onReviewSideBet={onReviewSideBet}
                     onHostSeedStake={onHostSeedStake}
@@ -899,6 +927,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 onLeaveVoice={onLeaveVoice}
                 onToggleMute={onToggleVoiceMute}
                 onToggleDeafen={onToggleVoiceDeafen}
+                onRetryPlayback={onRetryVoicePlayback}
               />
             </div>
           </div>
@@ -927,7 +956,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 soundEngine.playUiClick();
                 onStartMatch();
               }}
-              className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700"
+              className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-2xl border border-emerald-300/40 bg-gradient-to-b from-emerald-400 to-emerald-600 px-6 font-display text-sm font-extrabold text-white shadow-[0_3px_0_#047857] transition-all hover:brightness-105 active:translate-y-0.5"
             >
               <Play className="h-4 w-4 fill-current" />
               <span>
@@ -937,7 +966,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     : 'Launch Match (Referee)'
                   : noBotsMode && room.players.length < 2
                   ? 'Start Solo / Wait for Friends'
-                  : 'Start Match'}
+                  : 'Start Game'}
               </span>
             </button>
           )}

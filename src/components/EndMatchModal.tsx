@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw, Home, Trophy, Settings, Crown, Banknote } from 'lucide-react';
+import { RotateCcw, Home, Trophy, Settings, Crown, Banknote, Coins, Sparkles } from 'lucide-react';
 import { motion } from 'motion/react';
 import { getCountryByCode } from '../shared/countries';
 import { getSkinById } from '../shared/skins';
@@ -19,12 +19,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onExitToMenu,
 }) => {
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl dark:border-slate-700 dark:bg-slate-900">
-        <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-          Game Paused
-        </h2>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09041A]/75 p-4 backdrop-blur-xs">
+      <div className="w-full max-w-sm rounded-3xl border border-violet-400/30 bg-gradient-to-b from-[#231156] to-[#120732] p-6 text-center text-white shadow-2xl">
+        <h2 className="font-display text-2xl font-extrabold text-white">Game Paused</h2>
+        <p className="mt-1 text-xs text-violet-200/80">
           Press Esc or Resume to return to the arena
         </p>
 
@@ -35,7 +33,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               soundEngine.playUiClick();
               onResume();
             }}
-            className="w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+            className="w-full rounded-2xl border border-amber-200/40 bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 px-4 py-3 font-display text-sm font-extrabold text-slate-950 shadow-[0_3px_0_#B45309] transition-all hover:brightness-105"
           >
             Resume Match
           </button>
@@ -45,7 +43,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               soundEngine.playUiClick();
               onOpenSettings();
             }}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/15 bg-white/8 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-white/15"
           >
             <Settings className="h-4 w-4" />
             Settings
@@ -56,10 +54,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               soundEngine.playUiClick();
               onExitToMenu();
             }}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-red-600 transition-colors hover:bg-red-50 dark:border-slate-700 dark:text-red-400 dark:hover:bg-red-950/30"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-red-400/30 bg-red-500/15 px-4 py-2.5 text-sm font-bold text-red-200 transition-colors hover:bg-red-500/25"
           >
             <Home className="h-4 w-4" />
-            Leave to Menu
+            Main Menu
           </button>
         </div>
       </div>
@@ -69,6 +67,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
 interface EndMatchModalProps {
   summary: MatchSummary;
+  lastRewards?: { xpEarned: number; coinsEarned: number } | null;
   onPlayAgain: () => void;
   onOpenLeaderboard: () => void;
   onExitToMenu: () => void;
@@ -76,6 +75,7 @@ interface EndMatchModalProps {
 
 export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   summary,
+  lastRewards = null,
   onPlayAgain,
   onOpenLeaderboard,
   onExitToMenu,
@@ -90,7 +90,17 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   const playerCountry = getCountryByCode(summary.countryCode);
   const payout = summary.payoutSummary;
 
-  // Smooth metric count-up
+  const fallbackXp = Math.max(
+    25,
+    Math.round(summary.peakPct * 4 + summary.kills * 35 + (summary.won ? 220 : 40))
+  );
+  const fallbackCoins = Math.max(
+    15,
+    Math.round(summary.peakPct * 2 + summary.kills * 20 + (summary.won ? 150 : 20))
+  );
+  const xpEarned = lastRewards?.xpEarned ?? fallbackXp;
+  const coinsEarned = lastRewards?.coinsEarned ?? fallbackCoins;
+
   useEffect(() => {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduced) {
@@ -113,7 +123,6 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [summary.score, summary.peakPct]);
 
-  // Winner confetti animation canvas
   useEffect(() => {
     if (!hasWinnerCelebration) return;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -131,11 +140,11 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
     resize();
     window.addEventListener('resize', resize);
 
-    const palette = [spotlightSkin.fill, spotlightSkin.accent, '#F59E0B', '#10B981', '#3B82F6', '#EC4899'];
-    const count = summary.won ? 110 : 60;
+    const palette = [spotlightSkin.fill, spotlightSkin.accent, '#FACC15', '#10B981', '#38BDF8', '#EC4899'];
+    const count = summary.won ? 110 : 55;
     const pieces = Array.from({ length: count }, (_, idx) => ({
       x: canvas.width * (0.2 + Math.random() * 0.6),
-      y: canvas.height * 0.42 + (Math.random() - 0.5) * 60,
+      y: canvas.height * 0.4 + (Math.random() - 0.5) * 60,
       vx: (Math.random() - 0.5) * 580,
       vy: -240 - Math.random() * 440,
       w: 6 + Math.random() * 6,
@@ -188,7 +197,7 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
   }, [hasWinnerCelebration, summary.won, spotlightSkin.fill, spotlightSkin.accent]);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/65 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#09041A]/80 p-4 backdrop-blur-xs">
       {hasWinnerCelebration && (
         <canvas
           ref={confettiRef}
@@ -200,95 +209,88 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
         initial={{ opacity: 0, scale: 0.9, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 320, damping: 24 }}
-        className="scroll-touch relative z-40 max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl sm:p-6 dark:border-slate-700 dark:bg-slate-900"
+        className="scroll-touch relative z-40 max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-violet-300/25 bg-gradient-to-b from-[#2A1365] via-[#170B3D] to-[#11072F] p-5 text-white shadow-2xl sm:p-6"
       >
-        {/* Winner Celebration Banner / Header */}
-        <div className="flex items-center gap-4">
-          <div className="relative flex shrink-0 items-center justify-center">
-            {summary.won && (
-              <motion.div
-                initial={{ scale: 0.7, opacity: 0.8 }}
-                animate={{ scale: [1, 1.32, 1], opacity: [0.6, 0, 0.6] }}
-                transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
-                className="absolute inset-0 rounded-full border-2"
-                style={{ borderColor: spotlightSkin.fill }}
-              />
-            )}
-            <SkinAvatarSvg skinId={summary.skinId} size={54} />
-            {summary.won && (
-              <motion.span
-                initial={{ y: -14, rotate: -18, scale: 0 }}
-                animate={{ y: -4, rotate: [-6, 6, -6], scale: 1 }}
-                transition={{
-                  scale: { type: 'spring', stiffness: 400, damping: 16, delay: 0.1 },
-                  rotate: { duration: 2.2, repeat: Infinity, ease: 'easeInOut' },
-                }}
-                className="absolute -top-3.5 -right-2 flex h-7 w-7 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-md"
-              >
-                <Crown className="h-4 w-4 fill-current" />
-              </motion.span>
-            )}
+        {/* Crown + Victory Ribbon Banner */}
+        <div className="flex flex-col items-center text-center">
+          <div className="relative mb-2 flex items-center justify-center">
+            <Crown
+              className={`h-11 w-11 drop-shadow-[0_4px_14px_rgba(250,204,21,0.7)] ${
+                summary.won ? 'fill-amber-400 text-amber-200' : 'fill-violet-400 text-violet-200'
+              }`}
+            />
           </div>
 
-          <div className="min-w-0 flex-1">
-            <h2 className="font-display text-2xl font-extrabold text-slate-900 dark:text-white">
-              {summary.won ? 'Arena Champion!' : 'Match Over'}
-            </h2>
-            <p className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
-              {playerCountry.flag} {summary.playerName} · {summary.reason}
-            </p>
+          <div
+            className={`w-full rounded-2xl px-4 py-2 font-display text-2xl font-extrabold tracking-wider uppercase shadow-lg ${
+              summary.won
+                ? 'bg-gradient-to-r from-pink-500 via-fuchsia-500 to-rose-500 text-white'
+                : 'bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-700 text-white'
+            }`}
+          >
+            {summary.won ? 'VICTORY!' : 'MATCH OVER'}
+          </div>
+
+          <p className="mt-2.5 text-sm font-bold text-white">
+            You captured <span className="font-mono-num text-cyan-300">{animPeak.toFixed(1)}%</span> of the map
+          </p>
+          <p className="mt-0.5 text-xs text-violet-200/80">
+            {playerCountry.flag} {summary.playerName} · {summary.reason}
+          </p>
+
+          {/* Reward Coins & XP Chips */}
+          <div className="mt-3 flex items-center justify-center gap-3">
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 font-mono-num text-xs font-extrabold text-amber-300">
+              <Coins className="h-4 w-4 text-amber-400" />
+              <span>+{coinsEarned}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300/35 bg-violet-500/20 px-3 py-1.5 font-mono-num text-xs font-extrabold text-violet-200">
+              <Sparkles className="h-4 w-4 text-cyan-300" />
+              <span>+{xpEarned} XP</span>
+            </div>
           </div>
         </div>
 
         {/* Multiplayer Winner Spotlight if another player won */}
         {!summary.won && summary.winnerName && (
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.12 }}
-            className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 dark:border-amber-800/60 dark:bg-amber-950/40"
-          >
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
-              <Crown className="h-4 w-4 shrink-0 text-amber-500" />
+              <Crown className="h-4 w-4 shrink-0 text-amber-400" />
               <SkinAvatarSvg skinId={spotlightSkin.id} size={28} />
               <div className="min-w-0">
-                <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                <div className="truncate text-xs font-bold text-white">
                   {spotlightCountry.flag} {summary.winnerName}
                 </div>
-                <div className="text-[11px] text-amber-700 dark:text-amber-300">
-                  Match Winner
-                </div>
+                <div className="text-[11px] text-amber-200">Match Winner</div>
               </div>
             </div>
-          </motion.div>
+          </div>
         )}
 
-        {/* Wager & Side-Bet Settlement Summary */}
+        {/* Wager Settlement */}
         {payout && (payout.totalPotKes > 0 || payout.sideBetPotKes > 0) && (
-          <div className="mt-4 space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
+          <div className="mt-4 space-y-2 rounded-2xl border border-emerald-400/35 bg-emerald-500/12 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-300">
                 <Banknote className="h-4 w-4" /> M-Pesa Wager Settlement
               </span>
               {payout.settledByAdmin && (
-                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
                   Admin Settled
                 </span>
               )}
             </div>
 
             {payout.totalPotKes > 0 && (
-              <div className="space-y-1 rounded-lg bg-white/90 p-2.5 dark:bg-slate-900/90">
-                <div className="flex items-center justify-between font-bold text-slate-900 dark:text-white">
-                  <span className="truncate">
-                    1st · {payout.winnerName}
-                  </span>
-                  <span className="font-mono-num text-emerald-600 dark:text-emerald-400">
+              <div className="space-y-1 rounded-xl bg-[#0F0729]/80 p-2.5">
+                <div className="flex items-center justify-between font-bold text-white">
+                  <span className="truncate">1st · {payout.winnerName}</span>
+                  <span className="font-mono-num text-emerald-300">
                     +KES {payout.winnerPayoutKes.toLocaleString()}
                   </span>
                 </div>
                 {payout.runnerUpName && (payout.runnerUpPayoutKes || 0) > 0 && (
-                  <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                  <div className="flex items-center justify-between text-[11px] text-violet-200">
                     <span className="truncate">2nd · {payout.runnerUpName}</span>
                     <span className="font-mono-num font-semibold">
                       +KES {payout.runnerUpPayoutKes?.toLocaleString()}
@@ -296,7 +298,7 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
                   </div>
                 )}
                 {payout.hostFeeKes > 0 && (
-                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between text-[11px] text-violet-300/75">
                     <span>Admin Room Cut</span>
                     <span className="font-mono-num">KES {payout.hostFeeKes.toLocaleString()}</span>
                   </div>
@@ -305,16 +307,16 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
             )}
 
             {payout.sideBetWinners.length > 0 && (
-              <div className="space-y-1 rounded-lg bg-white/90 p-2.5 dark:bg-slate-900/90">
-                <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+              <div className="space-y-1 rounded-xl bg-[#0F0729]/80 p-2.5">
+                <div className="text-[11px] font-bold text-sky-300">
                   Winning Side Bets (Pool: KES {payout.sideBetPotKes.toLocaleString()})
                 </div>
                 {payout.sideBetWinners.map((w, i) => (
                   <div key={`${w.bettorName}_${i}`} className="flex items-center justify-between text-[11px]">
-                    <span className="truncate text-slate-700 dark:text-slate-300">
+                    <span className="truncate text-violet-100">
                       {w.bettorName} (staked {w.stakedKes} on {w.targetPlayerName})
                     </span>
-                    <span className="shrink-0 font-mono-num font-bold text-emerald-600 dark:text-emerald-400">
+                    <span className="shrink-0 font-mono-num font-bold text-emerald-300">
                       +KES {w.wonKes.toLocaleString()}
                     </span>
                   </div>
@@ -324,45 +326,40 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
           </div>
         )}
 
-        {/* Stat Grid */}
-        <div className="mt-5 grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="text-xs text-slate-500 dark:text-slate-400">Peak Territory</div>
-            <div className="mt-0.5 font-mono-num text-2xl font-bold text-blue-600 dark:text-blue-400">
-              {animPeak.toFixed(1)}%
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="text-xs text-slate-500 dark:text-slate-400">Final Score</div>
-            <div className="mt-0.5 font-mono-num text-2xl font-bold text-slate-900 dark:text-white">
+        {/* Stats */}
+        <div className="mt-4 grid grid-cols-3 gap-2">
+          <div className="rounded-2xl border border-white/10 bg-white/6 p-2.5 text-center">
+            <div className="text-[10px] text-violet-200/75">Score</div>
+            <div className="mt-0.5 font-mono-num text-sm font-extrabold text-white">
               {animScore.toLocaleString()}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="text-xs text-slate-500 dark:text-slate-400">Lines Cut</div>
-            <div className="mt-0.5 font-mono-num text-xl font-bold text-slate-900 dark:text-white">
+          <div className="rounded-2xl border border-white/10 bg-white/6 p-2.5 text-center">
+            <div className="text-[10px] text-violet-200/75">Cuts</div>
+            <div className="mt-0.5 font-mono-num text-sm font-extrabold text-white">
               {summary.kills}
             </div>
           </div>
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="text-xs text-slate-500 dark:text-slate-400">Survived</div>
-            <div className="mt-0.5 font-mono-num text-xl font-bold text-slate-900 dark:text-white">
+          <div className="rounded-2xl border border-white/10 bg-white/6 p-2.5 text-center">
+            <div className="text-[10px] text-violet-200/75">Time</div>
+            <div className="mt-0.5 font-mono-num text-sm font-extrabold text-white">
               {summary.survivalSeconds}s
             </div>
           </div>
         </div>
 
-        <div className="mt-6 flex flex-col gap-2.5">
+        {/* Arcade Action Buttons */}
+        <div className="mt-5 flex flex-col gap-2.5">
           <button
             type="button"
             onClick={() => {
               soundEngine.playUiClick();
               onPlayAgain();
             }}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+            className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl border border-amber-200/40 bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 px-5 font-display text-sm font-extrabold text-slate-950 shadow-[0_4px_0_#B45309] transition-all hover:brightness-105 active:translate-y-0.5"
           >
             <RotateCcw className="h-4 w-4" />
-            Play Again
+            <span>Play Again</span>
           </button>
           <div className="grid grid-cols-2 gap-2.5">
             <button
@@ -371,10 +368,10 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
                 soundEngine.playUiClick();
                 onOpenLeaderboard();
               }}
-              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-white/15 bg-white/10 px-3 font-display text-xs font-bold text-white transition-colors hover:bg-white/16"
             >
-              <Trophy className="h-3.5 w-3.5 text-amber-500" />
-              Leaderboard
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              <span>Leaderboard</span>
             </button>
             <button
               type="button"
@@ -382,10 +379,10 @@ export const EndMatchModal: React.FC<EndMatchModalProps> = ({
                 soundEngine.playUiClick();
                 onExitToMenu();
               }}
-              className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="inline-flex h-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border border-violet-300/30 bg-gradient-to-b from-violet-500 to-purple-700 px-3 font-display text-xs font-bold text-white shadow-[0_3px_0_#4C1D95] transition-all hover:brightness-110"
             >
               <Home className="h-3.5 w-3.5" />
-              Main Menu
+              <span>Main Menu</span>
             </button>
           </div>
         </div>

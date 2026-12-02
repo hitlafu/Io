@@ -84,9 +84,13 @@ export class ArenaRenderer {
   private patternCache = new Map<string, CanvasPattern | null>();
   private playerTrailHistory = new Map<string, Array<{ x: number; y: number }>>();
 
-  // Offscreen smooth Marching Squares layers
+  // Offscreen smooth Marching Squares & cached static backdrop layers
   private territoryCanvas: HTMLCanvasElement | null = null;
   private territoryCtx: CanvasRenderingContext2D | null = null;
+  private bgCanvas: HTMLCanvasElement | null = null;
+  private bgCtx: CanvasRenderingContext2D | null = null;
+  private bgCacheKey = '';
+  private badgeCache = new Map<string, { label: string; width: number }>();
   private arenaClipPath: Path2D | null = null;
   private arenaBorderPath: Path2D | null = null;
   private cachedWorldW = 0;
@@ -99,10 +103,15 @@ export class ArenaRenderer {
   public shakeIntensity = 0;
   public hitstopTimer = 0;
 
+  public getTerritoryCanvas(): HTMLCanvasElement | null {
+    return this.territoryCanvas;
+  }
+
   public invalidateTerritoryLayer() {
     this.fullBakePending = true;
     this.arenaClipPath = null;
     this.arenaBorderPath = null;
+    this.bgCacheKey = '';
   }
 
   public triggerShake(intensity: number, duration = 0.25) {
@@ -216,6 +225,9 @@ export class ArenaRenderer {
     let img = this.imageCache.get(url);
     if (!img) {
       img = new Image();
+      img.onload = () => {
+        this.bgCacheKey = '';
+      };
       img.src = url;
       this.imageCache.set(url, img);
     }
@@ -286,12 +298,61 @@ export class ArenaRenderer {
       this.territoryCanvas.width = worldW;
       this.territoryCanvas.height = worldH;
       this.territoryCtx = this.territoryCanvas.getContext('2d');
+      this.bgCanvas = document.createElement('canvas');
+      this.bgCanvas.width = worldW;
+      this.bgCanvas.height = worldH;
+      this.bgCtx = this.bgCanvas.getContext('2d');
+      this.bgCacheKey = '';
       this.cachedWorldW = worldW;
       this.cachedWorldH = worldH;
       this.fullBakePending = true;
       this.arenaClipPath = null;
       this.arenaBorderPath = null;
     }
+  }
+
+  private ensureBgBaked(
+    worldW: number,
+    worldH: number,
+    gridW: number,
+    gridH: number,
+    cellSize: number,
+    mapId: MapId,
+    isDark: boolean
+  ) {
+    if (!this.bgCanvas || !this.bgCtx) return;
+    const mapDef = getMapById(mapId);
+    const mapPhoto = this.getMapImage(mapDef.photoUrl);
+    const key = `${worldW}x${worldH}_${mapId}_${isDark ? 'd' : 'l'}_${mapPhoto ? 'p' : 'n'}`;
+    if (this.bgCacheKey === key) return;
+    this.bgCacheKey = key;
+
+    const bctx = this.bgCtx;
+    bctx.clearRect(0, 0, worldW, worldH);
+    if (mapPhoto) {
+      bctx.drawImage(mapPhoto, 0, 0, worldW, worldH);
+      bctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.25)' : 'rgba(255, 255, 255, 0.12)';
+      bctx.fillRect(0, 0, worldW, worldH);
+    } else {
+      bctx.fillStyle = isDark ? mapDef.baseBgDark : mapDef.baseBgLight;
+      bctx.fillRect(0, 0, worldW, worldH);
+    }
+
+    const gridStep = 2;
+    bctx.strokeStyle = isDark ? mapDef.gridColorDark : mapDef.gridColorLight;
+    bctx.lineWidth = 1;
+    bctx.beginPath();
+    for (let gx = 0; gx <= gridW; gx += gridStep) {
+      const px = gx * cellSize;
+      bctx.moveTo(px, 0);
+      bctx.lineTo(px, worldH);
+    }
+    for (let gy = 0; gy <= gridH; gy += gridStep) {
+      const py = gy * cellSize;
+      bctx.moveTo(0, py);
+      bctx.lineTo(worldW, py);
+    }
+    bctx.stroke();
   }
 
   private buildMarchingMaskPaths(
@@ -712,40 +773,24 @@ export class ArenaRenderer {
       ctx.clip(this.arenaClipPath);
     }
 
-    // 1. Map Background (Photo Skin or Theme Base)
-    const mapPhoto = this.getMapImage(mapDef.photoUrl);
-    if (mapPhoto) {
-      ctx.drawImage(mapPhoto, 0, 0, worldW, worldH);
-      ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.25)' : 'rgba(255, 255, 255, 0.12)';
-      ctx.fillRect(0, 0, worldW, worldH);
-    } else {
-      ctx.fillStyle = isDark ? mapDef.baseBgDark : mapDef.baseBgLight;
-      ctx.fillRect(0, 0, worldW, worldH);
-    }
-
-    // Subtle Drafting Gridlines
+    // Compute visible world rectangle so we only blit pixels actually inside the camera viewport
     const halfViewW = width / (2 * zoom) + 80;
     const halfViewH = height / (2 * zoom) + 80;
-    const minGx = Math.max(0, Math.floor((this.camX - halfViewW) / cellSize));
-    const maxGx = Math.min(gridW - 1, Math.ceil((this.camX + halfViewW) / cellSize));
-    const minGy = Math.max(0, Math.floor((this.camY - halfViewH) / cellSize));
-    const maxGy = Math.min(gridH - 1, Math.ceil((this.camY + halfViewH) / cellSize));
+    const visX = Math.max(0, Math.floor(this.camX - halfViewW));
+    const visY = Math.max(0, Math.floor(this.camY - halfViewH));
+    const visMaxX = Math.min(worldW, Math.ceil(this.camX + halfViewW));
+    const visMaxY = Math.min(worldH, Math.ceil(this.camY + halfViewH));
+    const visW = Math.max(1, visMaxX - visX);
+    const visH = Math.max(1, visMaxY - visY);
 
-    const gridStep = 2;
-    ctx.strokeStyle = isDark ? mapDef.gridColorDark : mapDef.gridColorLight;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let gx = minGx - (minGx % gridStep); gx <= maxGx + 1; gx += gridStep) {
-      const px = gx * cellSize;
-      ctx.moveTo(px, minGy * cellSize);
-      ctx.lineTo(px, (maxGy + 1) * cellSize);
+    // 1. Pre-baked Map Background + Gridlines
+    this.ensureBgBaked(worldW, worldH, gridW, gridH, cellSize, mapId, isDark);
+    if (this.bgCanvas && visMaxX > visX && visMaxY > visY) {
+      ctx.drawImage(this.bgCanvas, visX, visY, visW, visH, visX, visY, visW, visH);
+    } else {
+      ctx.fillStyle = isDark ? mapDef.baseBgDark : mapDef.baseBgLight;
+      ctx.fillRect(visX, visY, visW, visH);
     }
-    for (let gy = minGy - (minGy % gridStep); gy <= maxGy + 1; gy += gridStep) {
-      const py = gy * cellSize;
-      ctx.moveTo(minGx * cellSize, py);
-      ctx.lineTo((maxGx + 1) * cellSize, py);
-    }
-    ctx.stroke();
 
     // 2. Volatile Blast Zones (Claimable Explosive Sections)
     const pulse = (Math.sin(performance.now() * 0.005) + 1) * 0.5;
@@ -777,9 +822,9 @@ export class ArenaRenderer {
       ctx.restore();
     }
 
-    // 3. Smooth Marching-Squares Territory Layer
-    if (this.territoryCanvas) {
-      ctx.drawImage(this.territoryCanvas, 0, 0);
+    // 3. Smooth Marching-Squares Territory Layer (visible camera slice only)
+    if (this.territoryCanvas && visMaxX > visX && visMaxY > visY) {
+      ctx.drawImage(this.territoryCanvas, visX, visY, visW, visH, visX, visY, visW, visH);
     }
 
     // 4. Map Pickups (Overdrive / Shield)
@@ -1015,16 +1060,22 @@ export class ArenaRenderer {
       ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      const flag = p.countryCode ? getCountryByCode(p.countryCode).flag : '';
-      const label = flag ? `${flag} ${p.name}` : p.name;
+      const cacheKey = `${p.countryCode || ''}_${p.name}`;
+      let badge = this.badgeCache.get(cacheKey);
+      if (!badge) {
+        const flag = p.countryCode ? getCountryByCode(p.countryCode).flag : '';
+        const label = flag ? `${flag} ${p.name}` : p.name;
+        badge = { label, width: ctx.measureText(label).width };
+        if (this.badgeCache.size > 120) this.badgeCache.clear();
+        this.badgeCache.set(cacheKey, badge);
+      }
       ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.82)' : 'rgba(255, 255, 255, 0.9)';
-      const tw = ctx.measureText(label).width;
       ctx.beginPath();
-      ctx.roundRect(-tw / 2 - 6, -37, tw + 12, 18, 5);
+      ctx.roundRect(-badge.width / 2 - 6, -37, badge.width + 12, 18, 5);
       ctx.fill();
 
       ctx.fillStyle = isDark ? '#F8FAFC' : '#0F172A';
-      ctx.fillText(label, 0, -22);
+      ctx.fillText(badge.label, 0, -22);
 
       ctx.restore();
     }

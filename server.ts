@@ -10,16 +10,19 @@ import { TerritoryEngine } from './src/shared/engine.js';
 import { getMapById, MAPS } from './src/shared/maps.js';
 import { SKINS } from './src/shared/skins.js';
 import {
+  AccountAchievementId,
   AdminActionType,
   ArenaShape,
   ChatMessage,
   LeaderboardEntry,
   LobbyPlayer,
   MapId,
+  MatchHistoryRecord,
   MAX_ROOM_PLAYERS,
   MpesaClaim,
   PayoutSplit,
   PayoutSummary,
+  PlayerAccountSummary,
   PlayerSnapshot,
   RoomInfo,
   RoomKind,
@@ -36,12 +39,43 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const LEADERBOARD_FILE = path.join(DATA_DIR, 'leaderboard.json');
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 
 const MAX_TOTAL_ROOMS = 250;
 const MAX_WS_PER_IP = 16;
 const MAX_CHAT_HISTORY = 40;
 const MAX_CHAT_LEN = 160;
-const MAX_SIGNAL_BYTES = 16384;
+const MAX_SIGNAL_BYTES = 32768;
+const SESSION_COOKIE_NAME = 'chromaloop_sid';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface StoredAccount {
+  id: string;
+  username: string;
+  passwordHash: string;
+  nickname: string;
+  countryCode: string;
+  skinId: string;
+  xp: number;
+  coins: number;
+  gamesPlayed: number;
+  wins: number;
+  winStreak: number;
+  bestWinStreak: number;
+  bestPct: number;
+  bestScore: number;
+  totalKills: number;
+  achievements: AccountAchievementId[];
+  recentMatches: MatchHistoryRecord[];
+  createdAt: string;
+}
+
+interface StoredSession {
+  tokenHash: string;
+  userId: string;
+  expiresAt: number;
+}
 
 function ensureDataDir() {
   try {
@@ -53,30 +87,207 @@ function ensureDataDir() {
   }
 }
 
-function readLeaderboard(): LeaderboardEntry[] {
+function readJsonArray<T>(filePath: string): T[] {
   try {
     ensureDataDir();
-    if (!fs.existsSync(LEADERBOARD_FILE)) {
+    if (!fs.existsSync(filePath)) {
       return [];
     }
-    const raw = fs.readFileSync(LEADERBOARD_FILE, 'utf-8');
+    const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
   } catch {
     return [];
   }
 }
 
-function writeLeaderboard(entries: LeaderboardEntry[]) {
+function writeJsonArray<T>(filePath: string, items: T[]) {
   try {
     ensureDataDir();
-    fs.writeFileSync(LEADERBOARD_FILE, JSON.stringify(entries, null, 2), 'utf-8');
+    fs.writeFileSync(filePath, JSON.stringify(items, null, 2), 'utf-8');
   } catch {
     // ignore write failures
   }
 }
 
-let memoryLeaderboard: LeaderboardEntry[] = readLeaderboard();
+let memoryLeaderboard: LeaderboardEntry[] = readJsonArray<LeaderboardEntry>(LEADERBOARD_FILE);
+let memoryAccounts: StoredAccount[] = readJsonArray<StoredAccount>(ACCOUNTS_FILE);
+let memorySessions: StoredSession[] = readJsonArray<StoredSession>(SESSIONS_FILE).filter(
+  (s) => s && typeof s.expiresAt === 'number' && s.expiresAt > Date.now()
+);
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function sanitizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  return /^[a-z0-9_]{3,20}$/.test(normalized) ? normalized : null;
+}
+
+function computeLevelFromXp(xp: number): number {
+  return Math.max(1, Math.floor(Math.max(0, xp) / 500) + 1);
+}
+
+function toAccountSummary(acc: StoredAccount): PlayerAccountSummary {
+  return {
+    id: acc.id,
+    username: acc.username,
+    nickname: acc.nickname,
+    countryCode: acc.countryCode,
+    skinId: acc.skinId,
+    xp: acc.xp,
+    level: computeLevelFromXp(acc.xp),
+    coins: acc.coins,
+    gamesPlayed: acc.gamesPlayed,
+    wins: acc.wins,
+    winStreak: acc.winStreak,
+    bestWinStreak: acc.bestWinStreak,
+    bestPct: acc.bestPct,
+    bestScore: acc.bestScore,
+    totalKills: acc.totalKills,
+    achievements: acc.achievements,
+    recentMatches: acc.recentMatches,
+    createdAt: acc.createdAt,
+  };
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const result: Record<string, string> = {};
+  if (!header) return result;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  return Boolean(req.secure || xfProto === 'https');
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response) {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function createAccountSession(userId: string): string {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  memorySessions = memorySessions.filter((s) => s.expiresAt > now);
+  memorySessions.push({
+    tokenHash: hashSessionToken(rawToken),
+    userId,
+    expiresAt: now + SESSION_TTL_MS,
+  });
+  if (memorySessions.length > 2000) {
+    memorySessions = memorySessions.slice(-2000);
+  }
+  writeJsonArray(SESSIONS_FILE, memorySessions);
+  return rawToken;
+}
+
+function verifyMutationCsrf(req: express.Request): boolean {
+  if (req.headers['x-requested-with'] === 'ChromaLoop') return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host;
+    const targetHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+    return Boolean(originHost && targetHost && originHost === targetHost);
+  } catch {
+    return false;
+  }
+}
+
+function resolveAuthenticatedAccount(
+  req: express.Request,
+  requireCsrfOnCookie = false
+): StoredAccount | null {
+  const authHeader = req.headers.authorization;
+  let token = '';
+  let fromCookie = false;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    const cookies = parseCookies(req);
+    if (cookies[SESSION_COOKIE_NAME]) {
+      token = cookies[SESSION_COOKIE_NAME];
+      fromCookie = true;
+    }
+  }
+  if (!token) return null;
+  if (fromCookie && requireCsrfOnCookie && !verifyMutationCsrf(req)) {
+    return null;
+  }
+  const hashed = hashSessionToken(token);
+  const session = memorySessions.find((s) => s.tokenHash === hashed && s.expiresAt > Date.now());
+  if (!session) return null;
+  return memoryAccounts.find((a) => a.id === session.userId) || null;
+}
+
+function upsertLeaderboardForEntry(entry: LeaderboardEntry) {
+  memoryLeaderboard.push(entry);
+  memoryLeaderboard.sort((a, b) => b.territoryPct - a.territoryPct || b.score - a.score);
+  memoryLeaderboard = memoryLeaderboard.slice(0, 100);
+  writeJsonArray(LEADERBOARD_FILE, memoryLeaderboard);
+}
 
 interface ClientConn {
   id: string;
@@ -322,18 +533,20 @@ function sanitizeVoiceSignal(raw: unknown): {
   const obj = raw as Record<string, unknown>;
 
   if ((obj.type === 'offer' || obj.type === 'answer') && typeof obj.sdp === 'string') {
-    if (obj.sdp.length > 12288) return null;
+    if (obj.sdp.length > 24576) return null;
     return { type: obj.type, sdp: obj.sdp };
   }
   if (obj.type === 'candidate' && obj.candidate && typeof obj.candidate === 'object') {
     const cand = obj.candidate as Record<string, unknown>;
-    if (typeof cand.candidate !== 'string' || cand.candidate.length > 1024) return null;
+    if (typeof cand.candidate !== 'string' || cand.candidate.length > 2048) return null;
     return {
       type: 'candidate',
       candidate: {
         candidate: cand.candidate,
         sdpMid: typeof cand.sdpMid === 'string' ? cand.sdpMid.slice(0, 64) : undefined,
         sdpMLineIndex: typeof cand.sdpMLineIndex === 'number' ? cand.sdpMLineIndex : undefined,
+        usernameFragment:
+          typeof cand.usernameFragment === 'string' ? cand.usernameFragment.slice(0, 64) : undefined,
       },
     };
   }
@@ -484,10 +697,13 @@ function getRoomVoicePeers(room: GameRoom): VoicePeerState[] {
   return peers;
 }
 
-function broadcastRoom(room: GameRoom, payload: unknown) {
+function broadcastRoom(room: GameRoom, payload: unknown, dropIfCongested = false) {
   const raw = JSON.stringify(payload);
   for (const c of room.clients.values()) {
     if (c.ws.readyState === WebSocket.OPEN) {
+      if (dropIfCongested && c.ws.bufferedAmount > 48 * 1024) {
+        continue;
+      }
       c.ws.send(raw);
     }
   }
@@ -646,21 +862,35 @@ function startRoomMatch(room: GameRoom) {
     room.lastTickMs = now;
 
     if (room.pausedByAdmin) {
-      if (now - room.lastPauseBroadcastMs >= 200) {
+      if (now - room.lastPauseBroadcastMs >= 250) {
         room.lastPauseBroadcastMs = now;
-        broadcastRoom(room, {
-          type: 'world_tick',
-          world: room.engine.getPausedPayload('Match paused by Room Admin'),
-        });
+        broadcastRoom(
+          room,
+          {
+            type: 'world_tick',
+            world: room.engine.getPausedPayload('Match paused by Room Admin'),
+          },
+          true
+        );
       }
       return;
     }
 
-    const tickPayload = room.engine.step(dt);
-    broadcastRoom(room, {
-      type: 'world_tick',
-      world: tickPayload,
-    });
+    const tickPayload = room.engine.step(dt, true);
+    broadcastRoom(
+      room,
+      {
+        type: 'world_tick',
+        world: tickPayload,
+      },
+      true
+    );
+
+    // Total Arena Domination win (triggers cleanly once a player reaches 95%+ and snaps to 100%)
+    if (tickPayload.players.some((p) => p.territoryPct >= 99.9)) {
+      finishRoomMatch(room, tickPayload.players, false);
+      return;
+    }
 
     if (effectiveMatchMode === 'timed' && tickPayload.timeLeft <= 0) {
       finishRoomMatch(room, tickPayload.players, false);
@@ -686,7 +916,7 @@ function startRoomMatch(room: GameRoom) {
         return;
       }
     }
-  }, 40);
+  }, 45);
 }
 
 function leaveCurrentRoom(client: ClientConn) {
@@ -1057,16 +1287,239 @@ async function bootstrap() {
     memoryLeaderboard.push(entry);
     memoryLeaderboard.sort((a, b) => b.territoryPct - a.territoryPct || b.score - a.score);
     memoryLeaderboard = memoryLeaderboard.slice(0, 100);
-    writeLeaderboard(memoryLeaderboard);
+    writeJsonArray(LEADERBOARD_FILE, memoryLeaderboard);
 
     res.status(201).json({ entry });
   });
 
+  // Player Accounts & High-Score Persistence API
+  app.post('/api/auth/register', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`auth_reg_${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Too many sign-up attempts. Please wait a minute.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const username = sanitizeUsername(body.username);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!username) {
+      res.status(400).json({
+        error: 'Username must be 3–20 characters (letters, numbers, or underscores).',
+      });
+      return;
+    }
+    if (password.length < 4 || password.length > 100) {
+      res.status(400).json({ error: 'Password must be at least 4 characters.' });
+      return;
+    }
+    if (memoryAccounts.some((a) => a.username === username)) {
+      res.status(409).json({ error: 'That username is already taken. Try logging in instead.' });
+      return;
+    }
+
+    const account: StoredAccount = {
+      id: `acc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      username,
+      passwordHash: hashPassword(password),
+      nickname: sanitizeName(body.nickname || username),
+      countryCode: sanitizeCountryCode(body.countryCode),
+      skinId: sanitizeSkinId(body.skinId),
+      xp: 0,
+      coins: 150,
+      gamesPlayed: 0,
+      wins: 0,
+      winStreak: 0,
+      bestWinStreak: 0,
+      bestPct: 0,
+      bestScore: 0,
+      totalKills: 0,
+      achievements: [],
+      recentMatches: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    memoryAccounts.push(account);
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+
+    const token = createAccountSession(account.id);
+    setSessionCookie(req, res, token);
+    res.status(201).json({ token, account: toAccountSummary(account) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`auth_login_${ip}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a minute.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const username = sanitizeUsername(body.username);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!username || !password) {
+      res.status(400).json({ error: 'Enter both username and password.' });
+      return;
+    }
+
+    const account = memoryAccounts.find((a) => a.username === username);
+    if (!account || !verifyPassword(password, account.passwordHash)) {
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    const token = createAccountSession(account.id);
+    setSessionCookie(req, res, token);
+    res.json({ token, account: toAccountSummary(account) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const authHeader = req.headers.authorization;
+    let token = '';
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    } else {
+      const cookieToken = parseCookies(req)[SESSION_COOKIE_NAME] || '';
+      if (cookieToken && !verifyMutationCsrf(req)) {
+        res.status(403).json({ error: 'Invalid request origin' });
+        return;
+      }
+      token = cookieToken;
+    }
+    if (token) {
+      const hashed = hashSessionToken(token);
+      memorySessions = memorySessions.filter((s) => s.tokenHash !== hashed);
+      writeJsonArray(SESSIONS_FILE, memorySessions);
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const account = resolveAuthenticatedAccount(req, false);
+    if (!account) {
+      res.status(401).json({ error: 'Not signed in' });
+      return;
+    }
+    res.json({ account: toAccountSummary(account) });
+  });
+
+  app.put('/api/auth/profile', (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: 'Sign in required' });
+      return;
+    }
+    const body = req.body || {};
+    if (typeof body.nickname === 'string' && body.nickname.trim()) {
+      account.nickname = sanitizeName(body.nickname);
+    }
+    if (typeof body.countryCode === 'string') {
+      account.countryCode = sanitizeCountryCode(body.countryCode);
+    }
+    if (typeof body.skinId === 'string') {
+      account.skinId = sanitizeSkinId(body.skinId);
+    }
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+    res.json({ account: toAccountSummary(account) });
+  });
+
+  app.post('/api/auth/record-match', (req, res) => {
+    const account = resolveAuthenticatedAccount(req, true);
+    if (!account) {
+      res.status(401).json({ error: 'Sign in required' });
+      return;
+    }
+
+    const body = req.body || {};
+    const score = Math.max(0, Math.min(500_000, Math.round(Number(body.score) || 0)));
+    const territoryPct = Math.round(
+      Math.max(0, Math.min(100, Number(body.territoryPct) || 0)) * 100
+    ) / 100;
+    const kills = Math.max(0, Math.min(500, Math.round(Number(body.kills) || 0)));
+    const mode: 'solo' | 'multiplayer' = body.mode === 'multiplayer' ? 'multiplayer' : 'solo';
+    const won = Boolean(body.won);
+    const mapId = body.mapId ? sanitizeMapId(body.mapId) : undefined;
+
+    const xpEarned = Math.max(
+      25,
+      Math.round(territoryPct * 4 + kills * 35 + (won ? 220 : 40))
+    );
+    const coinsEarned = Math.max(
+      15,
+      Math.round(territoryPct * 2 + kills * 20 + (won ? 150 : 20))
+    );
+
+    account.gamesPlayed += 1;
+    account.xp += xpEarned;
+    account.coins += coinsEarned;
+    account.totalKills += kills;
+    account.bestPct = Math.max(account.bestPct, territoryPct);
+    account.bestScore = Math.max(account.bestScore, score);
+    if (won) {
+      account.wins += 1;
+      account.winStreak += 1;
+      account.bestWinStreak = Math.max(account.bestWinStreak, account.winStreak);
+    } else {
+      account.winStreak = 0;
+    }
+
+    const unlocked = new Set<AccountAchievementId>(account.achievements);
+    if (account.wins >= 1) unlocked.add('first_win');
+    if (territoryPct >= 50 || account.bestPct >= 50) unlocked.add('territory_50');
+    if (territoryPct >= 99.9 || won) {
+      if (territoryPct >= 99.9) unlocked.add('arena_sweep');
+    }
+    if (account.bestWinStreak >= 3) unlocked.add('streak_3');
+    if (account.gamesPlayed >= 10) unlocked.add('veteran_10');
+    if (account.totalKills >= 10) unlocked.add('blade_10');
+    account.achievements = Array.from(unlocked);
+
+    const record: MatchHistoryRecord = {
+      id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mode,
+      mapId,
+      score,
+      territoryPct,
+      kills,
+      won,
+      xpEarned,
+      coinsEarned,
+      playedAt: new Date().toISOString(),
+    };
+    account.recentMatches = [record, ...account.recentMatches].slice(0, 15);
+    writeJsonArray(ACCOUNTS_FILE, memoryAccounts);
+
+    if (score > 0) {
+      upsertLeaderboardForEntry({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: account.nickname,
+        countryCode: account.countryCode,
+        skinId: account.skinId,
+        score,
+        territoryPct,
+        kills,
+        mode,
+        won,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    res.json({
+      account: toAccountSummary(account),
+      matchRecord: record,
+    });
+  });
+
   const server = http.createServer(app);
+  server.on('connection', (socket) => {
+    socket.setNoDelay(true);
+  });
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    maxPayload: 32 * 1024,
+    maxPayload: 64 * 1024,
+    perMessageDeflate: false,
   });
 
   let connSeq = 1;
@@ -1722,8 +2175,11 @@ async function bootstrap() {
             const payer = room.clients.get(claim.playerId);
             if (payer) {
               if (approve) {
+                const alreadyPaid = payer.seatStatus === 'paid';
                 payer.seatStatus = 'paid';
-                payer.paidAmountKes += claim.amountKes;
+                if (!alreadyPaid) {
+                  payer.paidAmountKes += claim.amountKes;
+                }
                 if (room.status === 'playing' && room.engine) {
                   room.engine.addPlayer(payer.id, payer.name, payer.skinId, false, payer.countryCode);
                   room.startedContenderCount++;
@@ -1733,6 +2189,50 @@ async function bootstrap() {
                 payer.seatStatus = 'rejected';
                 pushSystemChat(room, `Admin declined M-Pesa receipt ${claim.txCode} for ${payer.name}.`);
               }
+            }
+            broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
+            break;
+          }
+
+          case 'admin_set_seat_payment': {
+            if (!client.roomCode) return;
+            const room = rooms.get(client.roomCode);
+            if (!room || !verifyAdminToken(room, client, msg.adminToken)) return;
+            const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+            const target = room.clients.get(targetId);
+            if (!target) return;
+
+            const paid = Boolean(msg.paid);
+            const fee =
+              sanitizeKesAmount(msg.amountKes ?? room.settings.wager.entryFeeKes, 1, 100_000) ??
+              (room.settings.wager.entryFeeKes || 100);
+
+            if (paid) {
+              const wasPaid = target.seatStatus === 'paid';
+              target.seatStatus = 'paid';
+              target.paidAmountKes = wasPaid ? Math.max(target.paidAmountKes, fee) : fee;
+              for (const cl of room.claims) {
+                if (cl.playerId === target.id && cl.status === 'pending') {
+                  cl.status = 'approved';
+                }
+              }
+              if (room.status === 'playing' && room.engine) {
+                room.engine.addPlayer(target.id, target.name, target.skinId, false, target.countryCode);
+                room.startedContenderCount++;
+              }
+              pushSystemChat(room, `Admin confirmed ${target.name} as PAID (KES ${target.paidAmountKes}).`);
+            } else {
+              target.seatStatus = target.id === room.hostId ? 'free' : 'unpaid';
+              target.paidAmountKes = 0;
+              for (const cl of room.claims) {
+                if (cl.playerId === target.id && cl.status === 'pending') {
+                  cl.status = 'rejected';
+                }
+              }
+              if (room.status === 'playing' && room.engine && isRoomWagerRequired(room) && target.id !== room.hostId) {
+                room.engine.removePlayer(target.id);
+              }
+              pushSystemChat(room, `Admin marked ${target.name} as UNPAID.`);
             }
             broadcastRoom(room, { type: 'room_updated', room: getRoomInfo(room) });
             break;
@@ -1953,7 +2453,26 @@ async function bootstrap() {
     });
   });
 
+  const pwaAssetRoot =
+    process.env.NODE_ENV !== 'production'
+      ? path.resolve(__dirname, 'public')
+      : path.resolve(__dirname, 'dist');
+
+  app.get('/manifest.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(path.join(pwaAssetRoot, 'manifest.json'));
+  });
+
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.join(pwaAssetRoot, 'sw.js'));
+  });
+
   if (process.env.NODE_ENV !== 'production') {
+    app.use(express.static(path.resolve(__dirname, 'public')));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

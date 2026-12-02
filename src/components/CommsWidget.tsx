@@ -18,6 +18,8 @@ export interface VoiceControlState {
   joined: boolean;
   muted: boolean;
   deafened: boolean;
+  listenOnly?: boolean;
+  playbackBlocked?: boolean;
   error: string | null;
   peers: VoicePeerState[];
   speakingIds: Set<string>;
@@ -32,6 +34,7 @@ interface CommsWidgetProps {
   onLeaveVoice: () => void;
   onToggleMute: () => void;
   onToggleDeafen: () => void;
+  onRetryPlayback?: () => void;
   compact?: boolean;
   isDark?: boolean;
 }
@@ -47,6 +50,7 @@ export const CommsWidget: React.FC<CommsWidgetProps> = ({
   onLeaveVoice,
   onToggleMute,
   onToggleDeafen,
+  onRetryPlayback,
   compact = false,
   isDark = false,
 }) => {
@@ -65,6 +69,7 @@ export const CommsWidget: React.FC<CommsWidgetProps> = ({
     const cleaned = draft.trim();
     if (!cleaned) return;
     soundEngine.playUiClick();
+    onRetryPlayback?.();
     onSendMessage(cleaned);
     setDraft('');
   };
@@ -85,31 +90,40 @@ export const CommsWidget: React.FC<CommsWidgetProps> = ({
             <span className="text-xs font-bold">
               Voice Channel ({voice.peers.length})
             </span>
+            {voice.joined && voice.listenOnly && (
+              <span className="text-[10px] font-semibold text-amber-500">
+                · Listen-Only
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
             {voice.joined ? (
               <>
+                {!voice.listenOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onRetryPlayback?.();
+                      onToggleMute();
+                    }}
+                    aria-label={voice.muted ? 'Unmute microphone' : 'Mute microphone'}
+                    className={`inline-flex h-9 min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      voice.muted
+                        ? 'bg-red-600 text-white'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {voice.muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                    <span>{voice.muted ? 'Muted' : 'Mic On'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     soundEngine.playUiClick();
-                    onToggleMute();
-                  }}
-                  aria-label={voice.muted ? 'Unmute microphone' : 'Mute microphone'}
-                  className={`inline-flex h-9 min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-xs font-semibold transition-colors ${
-                    voice.muted
-                      ? 'bg-red-600 text-white'
-                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                  }`}
-                >
-                  {voice.muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-                  <span>{voice.muted ? 'Muted' : 'Mic On'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playUiClick();
+                    onRetryPlayback?.();
                     onToggleDeafen();
                   }}
                   aria-label={voice.deafened ? 'Unmute speaker audio' : 'Deafen audio'}
@@ -151,8 +165,22 @@ export const CommsWidget: React.FC<CommsWidgetProps> = ({
           </div>
         </div>
 
+        {voice.playbackBlocked && voice.joined && (
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick();
+              onRetryPlayback?.();
+            }}
+            className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 text-[11px] font-bold text-slate-950 transition-colors hover:bg-amber-400"
+          >
+            <Volume2 className="h-3.5 w-3.5" />
+            <span>Tap to Enable Speaker Audio</span>
+          </button>
+        )}
+
         {voice.error && (
-          <p className="mt-2 text-[11px] font-medium text-red-600 dark:text-red-400">
+          <p className="mt-2 text-[11px] font-medium text-amber-600 dark:text-amber-300">
             {voice.error}
           </p>
         )}
@@ -188,7 +216,7 @@ export const CommsWidget: React.FC<CommsWidgetProps> = ({
           </div>
         ) : (
           <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Tap Join Voice to talk live with players in this room.
+            Tap Join Voice to talk or listen live with players in this room.
           </p>
         )}
       </div>

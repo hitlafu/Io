@@ -68,6 +68,7 @@ interface GameArenaProps {
   onSendInput?: (angle: number | null, boost: boolean, power?: boolean) => void;
   onRequestRespawn?: () => void;
   onAdminCommand?: (cmd: AdminCommandPayload) => void;
+  onSetSeatPayment?: (targetPlayerId: string, paid: boolean, amountKes?: number) => void;
   onReviewMpesaClaim?: (claimId: string, decision: 'approve' | 'reject') => void;
   onReviewSideBet?: (betId: string, decision: 'approve' | 'reject') => void;
   onHostSeedStake?: (amountKes?: number) => void;
@@ -92,6 +93,7 @@ interface GameArenaProps {
   onLeaveVoice?: () => void;
   onToggleVoiceMute?: () => void;
   onToggleVoiceDeafen?: () => void;
+  onRetryVoicePlayback?: () => void;
   // Callbacks
   paused: boolean;
   onTogglePause: () => void;
@@ -166,6 +168,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   onSendInput,
   onRequestRespawn,
   onAdminCommand,
+  onSetSeatPayment,
   onReviewMpesaClaim,
   onReviewSideBet,
   onHostSeedStake,
@@ -180,6 +183,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   onLeaveVoice,
   onToggleVoiceMute,
   onToggleVoiceDeafen,
+  onRetryVoicePlayback,
   paused,
   onTogglePause,
   onToggleMute,
@@ -290,10 +294,13 @@ export const GameArena: React.FC<GameArenaProps> = ({
     let mpPausedByAdmin = false;
     const mpInterp = new Map<string, InterpPlayer>();
 
+    let mpSpeedMode: SpeedMode = speedMode;
     let lastProcessedMpTick = -1;
+    let lastTickPerfMs = performance.now();
     let matchStartMs = performance.now();
     let matchEndedEmitted = false;
     let lastHudSyncMs = 0;
+    let lastMinimapMs = 0;
     let lastNetSendMs = 0;
     let lastSentAngle: number | null = null;
     let lastSentBoost = false;
@@ -634,24 +641,28 @@ export const GameArena: React.FC<GameArenaProps> = ({
       mctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.92)';
       mctx.fillRect(0, 0, size, size);
 
-      const skinMap = new Map<number, string>();
-      for (const p of players) {
-        skinMap.set(p.numId, getSkinById(p.skinId).fill);
-      }
-
-      const step = Math.max(2, Math.floor(gridW / 52));
-      const scale = size / gridW;
-      for (let gy = 0; gy < gridH; gy += step) {
-        for (let gx = 0; gx < gridW; gx += step) {
-          const owner = territory[gy * gridW + gx];
-          if (owner === VOID_CELL) {
-            mctx.fillStyle = isDark ? 'rgba(2, 6, 23, 0.65)' : 'rgba(148, 163, 184, 0.35)';
-            mctx.fillRect(gx * scale, gy * scale, step * scale + 0.5, step * scale + 0.5);
-          } else if (owner > 0) {
-            const col = skinMap.get(owner);
-            if (col) {
-              mctx.fillStyle = col;
+      const tc = renderer.getTerritoryCanvas();
+      if (tc) {
+        mctx.drawImage(tc, 0, 0, size, size);
+      } else {
+        const skinMap = new Map<number, string>();
+        for (const p of players) {
+          skinMap.set(p.numId, getSkinById(p.skinId).fill);
+        }
+        const step = Math.max(3, Math.floor(gridW / 40));
+        const scale = size / gridW;
+        for (let gy = 0; gy < gridH; gy += step) {
+          for (let gx = 0; gx < gridW; gx += step) {
+            const owner = territory[gy * gridW + gx];
+            if (owner === VOID_CELL) {
+              mctx.fillStyle = isDark ? 'rgba(2, 6, 23, 0.65)' : 'rgba(148, 163, 184, 0.35)';
               mctx.fillRect(gx * scale, gy * scale, step * scale + 0.5, step * scale + 0.5);
+            } else if (owner > 0) {
+              const col = skinMap.get(owner);
+              if (col) {
+                mctx.fillStyle = col;
+                mctx.fillRect(gx * scale, gy * scale, step * scale + 0.5, step * scale + 0.5);
+              }
             }
           }
         }
@@ -687,44 +698,74 @@ export const GameArena: React.FC<GameArenaProps> = ({
     let rafId = 0;
     let prevMs = performance.now();
 
-    const applyMpTick = (netTick: WorldTickPayload) => {
-      if (!mpTerritory) return;
-      if (netTick.tick < lastProcessedMpTick) return;
-      if (netTick.tick === lastProcessedMpTick && !netTick.pausedByAdmin) return;
-      lastProcessedMpTick = netTick.tick;
-      mpTimeLeft = netTick.timeLeft;
-      mpMapId = netTick.mapId || mpMapId;
-      mpBlastZones = netTick.blastZones || [];
-      mpPickups = netTick.pickups || [];
-      mpPausedByAdmin = Boolean(netTick.pausedByAdmin);
+    const applyMpTickBatch = (ticks: WorldTickPayload[], frameNowMs: number) => {
+      if (!mpTerritory || ticks.length === 0) return;
+      const mergedDeltas: number[] = [];
+      let fullInvalidated = false;
+      let latestApplied: WorldTickPayload | null = null;
 
-      if (netTick.territoryRle) {
-        decodeRle(netTick.territoryRle, mpTerritory);
-        renderer.invalidateTerritoryLayer();
-      }
-      if (netTick.territoryDeltas && netTick.territoryDeltas.length > 0) {
-        for (let i = 0; i < netTick.territoryDeltas.length; i += 2) {
-          const idx = netTick.territoryDeltas[i];
-          const val = netTick.territoryDeltas[i + 1];
-          if (idx >= 0 && idx < mpTerritory.length) {
-            mpTerritory[idx] = val;
+      for (const netTick of ticks) {
+        if (netTick.tick < lastProcessedMpTick) continue;
+        if (netTick.tick === lastProcessedMpTick && !netTick.pausedByAdmin) continue;
+        lastProcessedMpTick = netTick.tick;
+        lastTickPerfMs = frameNowMs;
+        latestApplied = netTick;
+
+        mpTimeLeft = netTick.timeLeft;
+        mpMapId = netTick.mapId || mpMapId;
+        if (netTick.speedMode) mpSpeedMode = netTick.speedMode;
+        mpBlastZones = netTick.blastZones || [];
+        mpPickups = netTick.pickups || [];
+        mpPausedByAdmin = Boolean(netTick.pausedByAdmin);
+
+        if (netTick.territoryRle) {
+          decodeRle(netTick.territoryRle, mpTerritory);
+          renderer.invalidateTerritoryLayer();
+          fullInvalidated = true;
+          mergedDeltas.length = 0;
+        }
+        if (netTick.territoryDeltas && netTick.territoryDeltas.length > 0) {
+          for (let i = 0; i < netTick.territoryDeltas.length; i += 2) {
+            const idx = netTick.territoryDeltas[i];
+            const val = netTick.territoryDeltas[i + 1];
+            if (idx >= 0 && idx < mpTerritory.length) {
+              mpTerritory[idx] = val;
+              if (!fullInvalidated) {
+                mergedDeltas.push(idx, val);
+              }
+            }
           }
         }
+        handleEvents(netTick.events, false);
+      }
+
+      if (!latestApplied) return;
+
+      if (fullInvalidated) {
         renderer.updateTerritoryRegion(
           mpTerritory,
           mpGridW,
           mpGridH,
           mpCellSize,
-          netTick.players,
+          latestApplied.players,
+          mpMapId,
+          settingsRef.current.graphicsQuality
+        );
+      } else if (mergedDeltas.length > 0) {
+        renderer.updateTerritoryRegion(
+          mpTerritory,
+          mpGridW,
+          mpGridH,
+          mpCellSize,
+          latestApplied.players,
           mpMapId,
           settingsRef.current.graphicsQuality,
-          netTick.territoryDeltas
+          mergedDeltas
         );
       }
-      handleEvents(netTick.events, false);
 
       const seenIds = new Set<string>();
-      for (const p of netTick.players) {
+      for (const p of latestApplied.players) {
         seenIds.add(p.id);
         const existing = mpInterp.get(p.id);
         if (existing) {
@@ -752,11 +793,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
       if (mode === 'multiplayer' && mpTerritory) {
         if (pendingWorldTicksRef && pendingWorldTicksRef.current.length > 0) {
           const queued = pendingWorldTicksRef.current.splice(0);
-          for (const netTick of queued) {
-            applyMpTick(netTick);
-          }
+          applyMpTickBatch(queued, nowMs);
         } else if (latestWorldTickRef?.current) {
-          applyMpTick(latestWorldTickRef.current);
+          applyMpTickBatch([latestWorldTickRef.current], nowMs);
         }
       }
 
@@ -962,16 +1001,40 @@ export const GameArena: React.FC<GameArenaProps> = ({
           }
         }
 
-        const interpFactor = 1 - Math.exp(-18 * dt);
+        const baseSpeed = mpSpeedMode === 'turbo' ? 275 : 220;
+        const interpFactor = 1 - Math.exp(-20 * dt);
+        const packetAgeSec = Math.min(0.14, Math.max(0, (nowMs - lastTickPerfMs) / 1000));
         renderPlayers = [];
         for (const entry of mpInterp.values()) {
           const s = entry.snapshot;
-          if (Math.hypot(s.x - entry.renderX, s.y - entry.renderY) > 180) {
-            entry.renderX = s.x;
-            entry.renderY = s.y;
+          let targetX = s.x;
+          let targetY = s.y;
+          if (s.alive && !mpPausedByAdmin) {
+            let speedMult = 1;
+            if (s.kills >= 2) speedMult *= 1.08;
+            if (s.isBoosting) speedMult *= 1.45;
+            if (s.powerActive > 0) {
+              if (s.powerId === 'turbo_dash') speedMult = Math.max(speedMult, 1.88);
+              else if (
+                s.powerId === 'phase_shield' ||
+                s.powerId === 'magnet_claim' ||
+                s.powerId === 'frost_freeze'
+              ) {
+                speedMult = Math.max(speedMult, 1.38);
+              }
+            }
+            if (s.slowedTimer > 0) speedMult *= 0.56;
+            const projDist = Math.min(34, baseSpeed * speedMult * packetAgeSec);
+            targetX += Math.cos(s.angle) * projDist;
+            targetY += Math.sin(s.angle) * projDist;
+          }
+
+          if (Math.hypot(targetX - entry.renderX, targetY - entry.renderY) > 165) {
+            entry.renderX = targetX;
+            entry.renderY = targetY;
           } else {
-            entry.renderX += (s.x - entry.renderX) * interpFactor;
-            entry.renderY += (s.y - entry.renderY) * interpFactor;
+            entry.renderX += (targetX - entry.renderX) * interpFactor;
+            entry.renderY += (targetY - entry.renderY) * interpFactor;
           }
           entry.renderAngle = lerpAngle(entry.renderAngle, s.angle, interpFactor);
           renderPlayers.push({
@@ -1030,17 +1093,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
         );
       }
 
-      if (mode !== 'demo' && nowMs - lastHudSyncMs >= 85 && activeTerritory) {
+      if (mode !== 'demo' && nowMs - lastHudSyncMs >= 100 && activeTerritory) {
         lastHudSyncMs = nowMs;
-        drawMinimap(
-          activeTerritory,
-          activeGridW,
-          activeGridH,
-          activeCellSize,
-          renderPlayers,
-          activeBlastZones,
-          activeMapId
-        );
+        if (nowMs - lastMinimapMs >= 160) {
+          lastMinimapMs = nowMs;
+          drawMinimap(
+            activeTerritory,
+            activeGridW,
+            activeGridH,
+            activeCellSize,
+            renderPlayers,
+            activeBlastZones,
+            activeMapId
+          );
+        }
 
         const local = renderPlayers.find((p) => p.id === localPlayerId);
         const sortedLb = [...renderPlayers]
@@ -1227,8 +1293,6 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
   const powerReady = hud.powerCooldown <= 0;
 
-  const topLeader = hud.leaderboard[0];
-
   return (
     <div
       className="touch-arena relative h-dvh w-screen overflow-hidden select-none"
@@ -1251,63 +1315,77 @@ export const GameArena: React.FC<GameArenaProps> = ({
       {mode !== 'demo' && (
         <div className="pt-safe pb-safe pointer-events-none absolute inset-0 flex flex-col justify-between px-2.5 sm:px-5">
           <div className="flex items-start justify-between gap-2 sm:gap-3">
-            {/* Top-Left: Local Territory, Score, Perks & Trailing Killed Colors */}
-            <div
-              className={`rounded-xl border px-2.5 py-2 shadow-sm sm:px-3.5 sm:py-2.5 ${
-                isDark
-                  ? 'border-slate-700/80 bg-slate-900/92 text-slate-100'
-                  : 'border-slate-200 bg-white/94 text-slate-900'
-              }`}
-            >
-              <div className="flex items-baseline gap-1.5 sm:gap-2">
-                <span className="font-display text-lg font-extrabold tracking-tight font-mono-num sm:text-2xl">
-                  {hud.territoryPct.toFixed(1)}%
-                </span>
-                <span className={`text-[11px] font-medium sm:text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Area
-                </span>
-                {hud.hasShield && (
-                  <Shield className="h-3.5 w-3.5 text-sky-400" aria-label="Shield active" />
-                )}
-              </div>
-              <div className={`mt-0.5 flex items-center gap-1.5 text-[11px] sm:mt-1 sm:gap-2 sm:text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
-                <span className="font-mono-num font-semibold">{hud.score.toLocaleString()}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-num">{hud.kills} cuts</span>
-                {mode === 'multiplayer' && typeof pingMs === 'number' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-num text-emerald-500">{pingMs}ms</span>
-                  </>
-                )}
-              </div>
-              {topLeader && (
-                <div className={`mt-0.5 flex items-center gap-1 text-[10px] sm:hidden ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  <span>#1</span>
-                  <span className="max-w-[78px] truncate font-semibold">{topLeader.name}</span>
-                  <span className="font-mono-num">{topLeader.pct.toFixed(1)}%</span>
+            {/* Top-Left: Top Players Card & Boost Bar */}
+            <div className="flex flex-col gap-1.5">
+              <div className="w-44 rounded-2xl border border-violet-300/25 bg-[#150838]/88 px-3 py-2.5 text-white shadow-lg backdrop-blur-sm sm:w-56">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-violet-200/80">
+                  <span>Top Players</span>
+                  {mode === 'multiplayer' && typeof pingMs === 'number' && (
+                    <span className="font-mono-num text-emerald-400">{pingMs}ms</span>
+                  )}
                 </div>
-              )}
-              {hud.capturedTrophies.length > 0 && (
-                <div className="mt-1.5 flex items-center gap-1 sm:mt-2">
-                  {hud.capturedTrophies.slice(-8).map((tSkinId, idx) => (
-                    <span
-                      key={`${tSkinId}_${idx}`}
-                      title={`Claimed ${getSkinById(tSkinId).name}`}
-                      className="inline-block h-2.5 w-2.5 rounded-full border border-white shadow-xs sm:h-3 sm:w-3"
-                      style={{ backgroundColor: getSkinById(tSkinId).fill }}
-                    />
-                  ))}
+                <div className="space-y-1">
+                  {hud.leaderboard.slice(0, 5).map((row, idx) => {
+                    const skin = getSkinById(row.skinId);
+                    const flag = row.countryCode ? getCountryByCode(row.countryCode).flag : '';
+                    return (
+                      <div
+                        key={row.id}
+                        className={`flex items-center justify-between gap-1.5 rounded-lg px-1.5 py-0.5 text-[11px] sm:text-xs ${
+                          row.isLocal
+                            ? 'bg-violet-500/45 font-extrabold text-white'
+                            : 'font-semibold text-violet-100/90'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="w-3 font-mono-num text-[10px] text-violet-300/80">
+                            {idx + 1}
+                          </span>
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                            style={{ backgroundColor: skin.fill }}
+                          />
+                          {flag && <span className="shrink-0 text-[11px] leading-none">{flag}</span>}
+                          <span className="truncate">{row.isLocal ? 'You' : row.name}</span>
+                        </div>
+                        <span className="shrink-0 font-mono-num text-cyan-300">
+                          {row.pct.toFixed(1)}%
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-              <div className="mt-1.5 flex items-center gap-2 sm:mt-2">
-                <Zap className={`h-3.5 w-3.5 ${hud.isBoosting ? 'text-amber-500' : isDark ? 'text-slate-400' : 'text-slate-500'}`} />
-                <div className={`h-1.5 w-24 overflow-hidden rounded-full sm:w-28 ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`}>
-                  <div
-                    className="h-full rounded-full bg-amber-500 transition-[width] duration-75"
-                    style={{ width: `${hud.boostEnergy}%` }}
+
+                {/* Boost Energy + Trophies */}
+                <div className="mt-2 flex items-center gap-2 border-t border-white/10 pt-1.5">
+                  <Zap
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      hud.isBoosting ? 'text-amber-400' : 'text-violet-300'
+                    }`}
                   />
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#09031C]">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-[width] duration-75"
+                      style={{ width: `${hud.boostEnergy}%` }}
+                    />
+                  </div>
+                  {hud.hasShield && (
+                    <Shield className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-label="Shield active" />
+                  )}
                 </div>
+
+                {hud.capturedTrophies.length > 0 && (
+                  <div className="mt-1.5 flex items-center gap-1">
+                    {hud.capturedTrophies.slice(-7).map((tSkinId, idx) => (
+                      <span
+                        key={`${tSkinId}_${idx}`}
+                        title={`Claimed ${getSkinById(tSkinId).name}`}
+                        className="inline-block h-2.5 w-2.5 rounded-full border border-white/80"
+                        style={{ backgroundColor: getSkinById(tSkinId).fill }}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1316,19 +1394,17 @@ export const GameArena: React.FC<GameArenaProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {hud.timeLeft >= 0 && (
                   <div
-                    className={`rounded-lg border px-2.5 py-1 font-mono-num text-xs font-bold shadow-sm sm:px-3 sm:text-sm ${
+                    className={`rounded-xl border px-3 py-1 font-mono-num text-xs font-extrabold shadow-md sm:text-sm ${
                       hud.timeLeft <= 20
-                        ? 'border-red-500/40 bg-red-600 text-white'
-                        : isDark
-                        ? 'border-slate-700 bg-slate-900/92 text-slate-100'
-                        : 'border-slate-200 bg-white/94 text-slate-900'
+                        ? 'border-red-400/50 bg-red-600 text-white'
+                        : 'border-violet-300/25 bg-[#150838]/90 text-white'
                     }`}
                   >
                     {formatTime(hud.timeLeft)}
                   </div>
                 )}
                 {mode === 'multiplayer' && room?.settings.wager.enabled && (
-                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/95 px-2.5 py-1 font-mono-num text-xs font-extrabold text-slate-950 shadow-sm sm:text-sm">
+                  <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300/50 bg-gradient-to-b from-amber-300 to-amber-500 px-3 py-1 font-mono-num text-xs font-extrabold text-slate-950 shadow-md sm:text-sm">
                     <Banknote className="h-3.5 w-3.5 shrink-0" />
                     <span>Pot KES {room.wagerState.totalPotKes.toLocaleString()}</span>
                     {room.wagerState.sideBetPotKes > 0 && (
@@ -1340,7 +1416,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 )}
               </div>
               {mode === 'multiplayer' && (hud.pausedByAdmin || room?.pausedByAdmin) && (
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-slate-950/92 px-3 py-1 text-xs font-bold text-amber-300 shadow-md">
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-[#150838]/95 px-3 py-1 text-xs font-bold text-amber-300 shadow-md">
                   <PauseCircle className="h-3.5 w-3.5" />
                   <span>Match Paused by Room Admin</span>
                 </div>
@@ -1348,30 +1424,40 @@ export const GameArena: React.FC<GameArenaProps> = ({
               {hud.toasts.map((t) => (
                 <div
                   key={t.id}
-                  className={`max-w-[200px] truncate rounded-lg border px-2.5 py-1 text-[11px] font-semibold shadow-sm sm:max-w-xs sm:px-3 sm:text-xs ${
-                    isDark
-                      ? 'border-slate-700 bg-slate-900/92 text-slate-100'
-                      : 'border-slate-200 bg-white/94 text-slate-900'
-                  }`}
+                  className="max-w-[200px] truncate rounded-xl border border-violet-300/25 bg-[#150838]/92 px-3 py-1 text-[11px] font-bold text-white shadow-md sm:max-w-xs sm:text-xs"
                 >
-                  <span className="mr-1.5 inline-block h-2 w-2 rounded-xs" style={{ backgroundColor: t.color }} />
+                  <span
+                    className="mr-1.5 inline-block h-2 w-2 rounded-xs"
+                    style={{ backgroundColor: t.color }}
+                  />
                   {t.text}
                 </div>
               ))}
             </div>
 
-            {/* Top-Right: Live Leaderboard + Action Controls */}
+            {/* Top-Right: Crown Your Territory % Card + Sound/Pause */}
             <div className="flex flex-col items-end gap-2">
+              <div className="rounded-2xl border border-amber-300/30 bg-[#150838]/88 px-3.5 py-2 text-right text-white shadow-lg backdrop-blur-sm">
+                <div className="flex items-center justify-end gap-1.5 text-[11px] font-bold text-amber-300">
+                  <Crown className="h-3.5 w-3.5 fill-amber-400" />
+                  <span>Your Territory</span>
+                </div>
+                <div className="font-display text-2xl font-extrabold tracking-tight text-white font-mono-num sm:text-3xl">
+                  {hud.territoryPct.toFixed(1)}%
+                </div>
+                <div className="flex items-center justify-end gap-2 text-[11px] font-semibold text-violet-200/80 font-mono-num">
+                  <span>{hud.score.toLocaleString()} pts</span>
+                  <span>·</span>
+                  <span>{hud.kills} cuts</span>
+                </div>
+              </div>
+
               <div className="pointer-events-auto flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={onToggleMute}
                   aria-label={settings.soundEnabled ? 'Mute sound' : 'Unmute sound'}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
-                    isDark
-                      ? 'border-slate-700 bg-slate-900/92 text-slate-200 hover:bg-slate-800'
-                      : 'border-slate-200 bg-white/94 text-slate-700 hover:bg-slate-100'
-                  }`}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-violet-300/25 bg-[#150838]/90 text-white shadow-md transition-colors hover:bg-[#261160]"
                 >
                   {settings.soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
                 </button>
@@ -1379,74 +1465,31 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   type="button"
                   onClick={onTogglePause}
                   aria-label="Pause game"
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
-                    isDark
-                      ? 'border-slate-700 bg-slate-900/92 text-slate-200 hover:bg-slate-800'
-                      : 'border-slate-200 bg-white/94 text-slate-700 hover:bg-slate-100'
-                  }`}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-violet-300/25 bg-[#150838]/90 text-white shadow-md transition-colors hover:bg-[#261160]"
                 >
                   <Pause className="h-4 w-4" />
                 </button>
-              </div>
-
-              <div
-                className={`hidden w-52 rounded-xl border p-2.5 shadow-sm sm:block ${
-                  isDark
-                    ? 'border-slate-700/80 bg-slate-900/92 text-slate-100'
-                    : 'border-slate-200 bg-white/94 text-slate-900'
-                }`}
-              >
-                <div className={`mb-1.5 text-[11px] font-semibold tracking-wide ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Arena Leaders
-                </div>
-                <div className="space-y-1">
-                  {hud.leaderboard.map((row, idx) => {
-                    const skin = getSkinById(row.skinId);
-                    const flag = row.countryCode ? getCountryByCode(row.countryCode).flag : '';
-                    return (
-                      <div
-                        key={row.id}
-                        className={`flex items-center justify-between gap-2 text-xs ${
-                          row.isLocal ? 'font-bold' : 'font-medium'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className={`w-3 font-mono-num text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-                            {idx + 1}
-                          </span>
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-xs"
-                            style={{ backgroundColor: skin.fill }}
-                          />
-                          {flag && <span className="shrink-0 text-xs leading-none">{flag}</span>}
-                          <span className="truncate">{row.name}</span>
-                        </div>
-                        <span className="shrink-0 font-mono-num">{row.pct.toFixed(1)}%</span>
-                      </div>
-                    );
-                  })}
-                </div>
               </div>
             </div>
           </div>
 
           {mode === 'multiplayer' && !hud.alive && !hud.isSpectating && (
-            <div className="pointer-events-auto mx-auto flex flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 text-center shadow-lg sm:px-6 sm:py-5 dark:border-slate-700 dark:bg-slate-900">
-              <div className="font-display text-base font-bold text-slate-900 sm:text-lg dark:text-white">
+            <div className="pointer-events-auto mx-auto flex flex-col items-center gap-3 rounded-3xl border border-violet-300/30 bg-[#170B3D]/95 px-5 py-4 text-center text-white shadow-2xl sm:px-6 sm:py-5">
+              <div className="font-display text-base font-extrabold sm:text-lg">
                 {hud.deathReason || 'You were eliminated'}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Peak Territory: <span className="font-mono-num font-semibold">{hud.peakPct.toFixed(1)}%</span> · Cuts: <span className="font-mono-num font-semibold">{hud.kills}</span>
+              <div className="text-xs text-violet-200/80">
+                Peak Territory: <span className="font-mono-num font-bold text-cyan-300">{hud.peakPct.toFixed(1)}%</span> · Cuts: <span className="font-mono-num font-bold text-amber-300">{hud.kills}</span>
               </div>
               {room?.settings.wager.enabled && room.settings.wager.winRule === 'last_standing' ? (
-                <div className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
+                <div className="rounded-xl bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200">
                   Last Standing mode — spectating until match concludes
                 </div>
               ) : (
                 <button
                   type="button"
                   onClick={onRequestRespawn}
-                  className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700"
+                  className="inline-flex h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-b from-amber-300 to-orange-500 px-5 font-display text-sm font-extrabold text-slate-950 shadow-[0_3px_0_#B45309] transition-all hover:brightness-105"
                 >
                   <RotateCcw className="h-4 w-4" />
                   Respawn in Arena
@@ -1456,7 +1499,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
           )}
 
           {mode === 'multiplayer' && hud.isSpectating && (
-            <div className="pointer-events-auto mx-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white/95 px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-md dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100">
+            <div className="pointer-events-auto mx-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-violet-300/25 bg-[#150838]/95 px-4 py-2 text-xs font-semibold text-white shadow-lg">
               <span>
                 {isAdmin && room?.settings.wager.enabled && !room.settings.wager.adminPlays
                   ? 'Admin Referee Mode · Use Admin Controls to manage match'
@@ -1466,7 +1509,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('wager')}
-                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                  className="rounded-xl bg-emerald-500 px-3 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   Unlock Spot
                 </button>
@@ -1478,9 +1521,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
           {mode === 'multiplayer' && activeDrawer === 'comms' && voice && onSendChat && onJoinVoice && onLeaveVoice && onToggleVoiceMute && onToggleVoiceDeafen && (
             <div
               data-comms-panel="true"
-              className={`pointer-events-auto mb-2 flex max-h-[55dvh] w-full max-w-xs flex-col overflow-hidden rounded-2xl border p-3 shadow-xl sm:max-w-sm ${
+              className={`pointer-events-auto mb-2 flex max-h-[55dvh] w-full max-w-xs flex-col overflow-hidden rounded-2xl border p-3 shadow-2xl sm:max-w-sm ${
                 isDark
-                  ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                  ? 'border-violet-400/25 bg-[#170B3D]/96 text-slate-100'
                   : 'border-slate-200 bg-white/95 text-slate-900'
               }`}
             >
@@ -1490,7 +1533,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   type="button"
                   onClick={() => setActiveDrawer('none')}
                   aria-label="Close room chat"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1506,6 +1549,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 onLeaveVoice={onLeaveVoice}
                 onToggleMute={onToggleVoiceMute}
                 onToggleDeafen={onToggleVoiceDeafen}
+                onRetryPlayback={onRetryVoicePlayback}
               />
             </div>
           )}
@@ -1520,9 +1564,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
             onSubmitSideBet && (
               <div
                 data-comms-panel="true"
-                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[60dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-xl ${
+                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[60dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-2xl ${
                   isDark
-                    ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                    ? 'border-violet-400/25 bg-[#170B3D]/96 text-slate-100'
                     : 'border-slate-200 bg-white/95 text-slate-900'
                 }`}
               >
@@ -1535,7 +1579,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     type="button"
                     onClick={() => setActiveDrawer('none')}
                     aria-label="Close bets drawer"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1562,14 +1606,14 @@ export const GameArena: React.FC<GameArenaProps> = ({
             onHostSeedStake && (
               <div
                 data-comms-panel="true"
-                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[62dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-xl ${
+                className={`scroll-touch pointer-events-auto mb-2 flex max-h-[62dvh] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border p-3 shadow-2xl ${
                   isDark
-                    ? 'border-slate-700 bg-slate-900/95 text-slate-100'
+                    ? 'border-violet-400/25 bg-[#170B3D]/96 text-slate-100'
                     : 'border-slate-200 bg-white/95 text-slate-900'
                 }`}
               >
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-amber-500">
+                  <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-amber-400">
                     <Crown className="h-4 w-4" />
                     Live Admin Controls
                   </span>
@@ -1577,7 +1621,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     type="button"
                     onClick={() => setActiveDrawer('none')}
                     aria-label="Close admin controls"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -1586,6 +1630,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                   compact
                   room={room}
                   onAdminCommand={onAdminCommand}
+                  onSetSeatPayment={onSetSeatPayment}
                   onReviewMpesaClaim={onReviewMpesaClaim}
                   onReviewSideBet={onReviewSideBet}
                   onHostSeedStake={onHostSeedStake}
@@ -1593,15 +1638,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
               </div>
             )}
 
-          {/* Bottom Row: Minimap + Comms/Bets/Admin Triggers + Skill & Dash Action Controls */}
+          {/* Bottom Row: Minimap + Comms/Bets/Admin Triggers + Glowing Skill & Dash Buttons */}
           <div className="flex items-end justify-between gap-2 sm:gap-3">
             <div className="flex items-end gap-2">
-              <div
-                className={`overflow-hidden rounded-xl border shadow-sm ${
-                  isDark ? 'border-slate-700/80' : 'border-slate-200'
-                }`}
-              >
-                <canvas ref={minimapRef} width={104} height={104} className="block h-[66px] w-[66px] sm:h-[96px] sm:w-[96px]" />
+              <div className="overflow-hidden rounded-2xl border-2 border-violet-300/30 bg-[#150838]/90 shadow-lg">
+                <canvas ref={minimapRef} width={104} height={104} className="block h-[68px] w-[68px] sm:h-[96px] sm:w-[96px]" />
               </div>
 
               {mode === 'multiplayer' && voice && (
@@ -1610,12 +1651,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     type="button"
                     onClick={() => setActiveDrawer((d) => (d === 'comms' ? 'none' : 'comms'))}
                     aria-label="Toggle room chat and voice"
-                    className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                    className={`relative flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
                       activeDrawer === 'comms'
-                        ? 'border-blue-600 bg-blue-600 text-white'
-                        : isDark
-                        ? 'border-slate-700 bg-slate-900/92 text-slate-100 hover:bg-slate-800'
-                        : 'border-slate-200 bg-white/94 text-slate-800 hover:bg-slate-100'
+                        ? 'border-sky-400 bg-sky-500 text-white'
+                        : 'border-violet-300/25 bg-[#150838]/90 text-white hover:bg-[#261160]'
                     }`}
                   >
                     <MessageSquare className="h-4 w-4" />
@@ -1635,14 +1674,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
                         else onToggleVoiceMute();
                       }}
                       aria-label={!voice.joined ? 'Join voice chat' : voice.muted ? 'Unmute mic' : 'Mute mic'}
-                      className={`flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
                         voice.joined
                           ? voice.muted
-                            ? 'border-red-500 bg-red-600 text-white'
-                            : 'border-emerald-500 bg-emerald-600 text-white'
-                          : isDark
-                          ? 'border-slate-700 bg-slate-900/92 text-slate-100 hover:bg-slate-800'
-                          : 'border-slate-200 bg-white/94 text-slate-800 hover:bg-slate-100'
+                            ? 'border-red-400 bg-red-600 text-white'
+                            : 'border-emerald-400 bg-emerald-600 text-white'
+                          : 'border-violet-300/25 bg-[#150838]/90 text-white hover:bg-[#261160]'
                       }`}
                     >
                       {voice.joined && voice.muted ? (
@@ -1658,12 +1695,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                       type="button"
                       onClick={() => setActiveDrawer((d) => (d === 'wager' ? 'none' : 'wager'))}
                       aria-label="Open M-Pesa and side bets"
-                      className={`flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                      className={`flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
                         activeDrawer === 'wager'
-                          ? 'border-amber-500 bg-amber-500 text-slate-950'
-                          : isDark
-                          ? 'border-slate-700 bg-slate-900/92 text-amber-400 hover:bg-slate-800'
-                          : 'border-slate-200 bg-white/94 text-amber-600 hover:bg-slate-100'
+                          ? 'border-amber-400 bg-amber-400 text-slate-950'
+                          : 'border-violet-300/25 bg-[#150838]/90 text-amber-300 hover:bg-[#261160]'
                       }`}
                     >
                       <Banknote className="h-4 w-4" />
@@ -1675,12 +1710,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
                       type="button"
                       onClick={() => setActiveDrawer((d) => (d === 'admin' ? 'none' : 'admin'))}
                       aria-label="Open Admin controls"
-                      className={`relative flex h-11 w-11 items-center justify-center rounded-xl border shadow-sm transition-colors ${
+                      className={`relative flex h-11 w-11 items-center justify-center rounded-2xl border shadow-md transition-colors ${
                         activeDrawer === 'admin'
-                          ? 'border-amber-500 bg-amber-500 text-slate-950'
-                          : isDark
-                          ? 'border-slate-700 bg-slate-900/92 text-amber-400 hover:bg-slate-800'
-                          : 'border-slate-200 bg-white/94 text-amber-600 hover:bg-slate-100'
+                          ? 'border-amber-400 bg-amber-400 text-slate-950'
+                          : 'border-violet-300/25 bg-[#150838]/90 text-amber-300 hover:bg-[#261160]'
                       }`}
                     >
                       <Crown className="h-4 w-4" />
@@ -1698,7 +1731,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               )}
             </div>
 
-            <div className="pointer-events-auto flex items-end gap-2">
+            <div className="pointer-events-auto flex items-end gap-2.5">
               {/* Skin Active Power Button */}
               <button
                 type="button"
@@ -1713,16 +1746,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
                     inputRef.current.powerTriggerPending = true;
                   }
                 }}
-                className={`relative flex h-14 min-w-[72px] flex-col items-center justify-center rounded-2xl border-2 px-3 font-display text-xs font-bold shadow-md transition-transform active:scale-95 disabled:opacity-65 sm:h-16 sm:min-w-[82px] ${
+                className={`relative flex h-14 min-w-[74px] flex-col items-center justify-center rounded-2xl border-2 px-3 font-display text-xs font-extrabold shadow-lg transition-transform active:scale-95 disabled:opacity-60 sm:h-16 sm:min-w-[84px] ${
                   hud.powerActive > 0
                     ? 'border-white text-white'
                     : powerReady
-                    ? isDark
-                      ? 'border-slate-600 bg-slate-900/95 text-white'
-                      : 'border-slate-300 bg-white/95 text-slate-900'
-                    : isDark
-                    ? 'border-slate-800 bg-slate-900/80 text-slate-400'
-                    : 'border-slate-200 bg-slate-100/90 text-slate-500'
+                    ? 'bg-[#170B3D]/95 text-white'
+                    : 'border-violet-400/20 bg-[#150838]/80 text-violet-300/60'
                 }`}
                 style={
                   hud.powerActive > 0 || powerReady
@@ -1735,7 +1764,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
               >
                 <Sparkles className="h-4 w-4" style={!hud.powerActive && powerReady ? { color: activeSkin.fill } : undefined} />
                 <span className="mt-0.5 max-w-[82px] truncate whitespace-nowrap text-[11px]">{activeSkin.powerName}</span>
-                <span className="font-mono-num text-[10px] opacity-80">
+                <span className="font-mono-num text-[10px] opacity-85">
                   {hud.powerActive > 0
                     ? `${hud.powerActive.toFixed(1)}s`
                     : powerReady
@@ -1746,7 +1775,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 </span>
               </button>
 
-              {/* Dash / Boost Button */}
+              {/* Glowing Circular Dash Button */}
               <button
                 type="button"
                 onMouseDown={(e) => {
@@ -1771,15 +1800,14 @@ export const GameArena: React.FC<GameArenaProps> = ({
                 onTouchCancel={() => {
                   inputRef.current.touchBoost = false;
                 }}
-                className={`flex h-14 w-14 flex-col items-center justify-center rounded-2xl border-2 font-display text-xs font-bold shadow-md transition-transform active:scale-95 sm:h-16 sm:w-16 ${
+                aria-label="Dash boost"
+                className={`flex h-16 w-16 flex-col items-center justify-center rounded-full border-2 font-display text-[11px] font-extrabold text-white transition-transform active:scale-95 sm:h-18 sm:w-18 ${
                   hud.isBoosting
-                    ? 'border-amber-300 bg-amber-500 text-white'
-                    : isDark
-                    ? 'border-slate-700 bg-slate-900/92 text-amber-400'
-                    : 'border-slate-200 bg-white/94 text-amber-600'
+                    ? 'border-amber-200 bg-gradient-to-b from-amber-300 to-orange-500 shadow-[0_0_24px_rgba(251,191,36,0.75)]'
+                    : 'border-sky-200/70 bg-gradient-to-b from-cyan-400 to-blue-600 shadow-[0_0_20px_rgba(56,189,248,0.55)]'
                 }`}
               >
-                <Zap className="h-5 w-5" />
+                <Zap className="h-6 w-6 fill-current" />
                 <span>Dash</span>
               </button>
             </div>

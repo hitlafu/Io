@@ -387,4 +387,45 @@ export interface VoicePeerState {
   muted: boolean;
 }
 
+export type AccountAchievementId =
+  | 'first_win'
+  | 'territory_50'
+  | 'arena_sweep'
+  | 'streak_3'
+  | 'veteran_10'
+  | 'blade_10';
+
+export interface MatchHistoryRecord {
+  id: string;
+  mode: 'solo' | 'multiplayer';
+  mapId?: MapId;
+  score: number;
+  territoryPct: number;
+  kills: number;
+  won: boolean;
+  xpEarned: number;
+  coinsEarned: number;
+  playedAt: string;
+}
+
+export interface PlayerAccountSummary {
+  id: string;
+  username: string;
+  nickname: string;
+  countryCode: string;
+  skinId: string;
+  xp: number;
+  level: number;
+  coins: number;
+  gamesPlayed: number;
+  wins: number;
+  winStreak: number;
+  bestWinStreak: number;
+  bestPct: number;
+  bestScore: number;
+  totalKills: number;
+  achievements: AccountAchievementId[];
+  recentMatches: MatchHistoryRecord[];
+  createdAt: string;
+}
 

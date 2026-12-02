@@ -24,6 +24,7 @@ import { soundEngine } from '../game/audio';
 interface AdminConsoleProps {
   room: RoomInfo;
   onAdminCommand: (cmd: AdminCommandPayload) => void;
+  onSetSeatPayment?: (targetPlayerId: string, paid: boolean, amountKes?: number) => void;
   onReviewMpesaClaim: (claimId: string, decision: 'approve' | 'reject') => void;
   onReviewSideBet: (betId: string, decision: 'approve' | 'reject') => void;
   onHostSeedStake: (amountKes?: number) => void;
@@ -33,6 +34,7 @@ interface AdminConsoleProps {
 export const AdminConsole: React.FC<AdminConsoleProps> = ({
   room,
   onAdminCommand,
+  onSetSeatPayment,
   onReviewMpesaClaim,
   onReviewSideBet,
   onHostSeedStake,
@@ -42,6 +44,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   const pendingBets = room.wagerState.sideBets.filter((b) => b.status === 'pending');
   const isPlaying = room.status === 'playing';
   const entryFee = room.settings.wager.entryFeeKes || 100;
+  const nonAdminPlayers = room.players.filter((p) => !p.isAdmin);
 
   return (
     <div className={`space-y-3 ${compact ? 'text-xs' : ''}`}>
@@ -85,6 +88,74 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               <Banknote className="h-3.5 w-3.5" />
               <span>Fund Pot +KES {entryFee}</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* 1-Tap Seat Payment Authorization Roster */}
+      {room.settings.wager.enabled && onSetSeatPayment && nonAdminPlayers.length > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+          <div className="mb-2 flex items-center justify-between text-xs font-bold text-slate-900 dark:text-white">
+            <span>Quick Payment Authorization</span>
+            <span className="font-mono-num text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+              {nonAdminPlayers.filter((p) => p.seatStatus === 'paid').length}/{nonAdminPlayers.length} Paid
+            </span>
+          </div>
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
+            {nonAdminPlayers.map((p) => {
+              const isPaid = p.seatStatus === 'paid';
+              return (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                      {p.name}
+                    </div>
+                    <div
+                      className={`text-[11px] font-semibold ${
+                        isPaid
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : p.seatStatus === 'pending_review'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {isPaid
+                        ? `Paid KES ${p.paidAmountKes || entryFee}`
+                        : p.seatStatus === 'pending_review'
+                        ? 'Pending verification'
+                        : 'Unpaid (Spectator)'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onSetSeatPayment(p.id, !isPaid, entryFee);
+                    }}
+                    className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                      isPaid
+                        ? 'border border-slate-300 bg-white text-slate-700 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-red-950/50 dark:hover:text-red-300'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {isPaid ? (
+                      <>
+                        <X className="h-3 w-3" />
+                        <span>Mark Unpaid</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-3 w-3" />
+                        <span>Confirm Paid</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

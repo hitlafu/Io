@@ -157,6 +157,24 @@ function pointToSegmentDistSq(
   return distSq(px, py, projX, projY);
 }
 
+function simplifyTrailForWire(trail: Array<{ x: number; y: number }>): Array<{ x: number; y: number }> {
+  const len = trail.length;
+  if (len <= 28) {
+    return trail.map((pt) => ({ x: Math.round(pt.x), y: Math.round(pt.y) }));
+  }
+  const out: Array<{ x: number; y: number }> = [];
+  const keepTail = 6;
+  const headLimit = len - keepTail;
+  const stride = Math.max(1, Math.ceil(headLimit / 22));
+  for (let i = 0; i < headLimit; i += stride) {
+    out.push({ x: Math.round(trail[i].x), y: Math.round(trail[i].y) });
+  }
+  for (let i = headLimit; i < len; i++) {
+    out.push({ x: Math.round(trail[i].x), y: Math.round(trail[i].y) });
+  }
+  return out;
+}
+
 export class TerritoryEngine {
   public readonly mapId: MapId;
   public readonly arenaShape: ArenaShape;
@@ -669,6 +687,19 @@ export class TerritoryEngine {
     const rSq = radiusCells * radiusCells;
     let claimed = 0;
 
+    // Protect territory cells directly under any enemy standing safely inside their own home border
+    const protectedHome: Array<{ numId: number; gx: number; gy: number }> = [];
+    for (const other of this.players.values()) {
+      if (!other.alive || other.id === owner.id) continue;
+      if (this.isHomeSafe(other)) {
+        protectedHome.push({
+          numId: other.numId,
+          gx: Math.floor(other.x / this.cellSize),
+          gy: Math.floor(other.y / this.cellSize),
+        });
+      }
+    }
+
     for (let dy = -radiusCells; dy <= radiusCells; dy++) {
       const gy = cy + dy;
       if (gy < 1 || gy >= this.gridH - 1) continue;
@@ -677,7 +708,20 @@ export class TerritoryEngine {
         const gx = cx + dx;
         if (gx < 1 || gx >= this.gridW - 1) continue;
         const idx = gy * this.gridW + gx;
-        if (this.territory[idx] !== VOID_CELL && this.territory[idx] !== owner.numId) {
+        const curOwner = this.territory[idx];
+        if (curOwner !== VOID_CELL && curOwner !== owner.numId) {
+          let isProtected = false;
+          for (const ph of protectedHome) {
+            if (curOwner === ph.numId) {
+              const pdx = gx - ph.gx;
+              const pdy = gy - ph.gy;
+              if (pdx * pdx + pdy * pdy <= 9) {
+                isProtected = true;
+                break;
+              }
+            }
+          }
+          if (isProtected) continue;
           this.territory[idx] = owner.numId;
           this.pendingDeltas.push(idx, owner.numId);
           claimed++;
@@ -694,6 +738,8 @@ export class TerritoryEngine {
     for (const other of this.players.values()) {
       if (!other.alive || other.id === owner.id) continue;
       if (other.shieldTimer > 0) continue;
+      // Players standing safely inside their own territory border cannot be killed
+      if (this.isHomeSafe(other)) continue;
       if (distSq(wx, wy, other.x, other.y) <= killRSq) {
         victims.push(other);
       } else if (other.wasOutside && other.trail.length > 0) {
@@ -726,7 +772,7 @@ export class TerritoryEngine {
     this.recomputeCounts(owner);
   }
 
-  public step(rawDt: number): WorldTickPayload {
+  public step(rawDt: number, forWire = false): WorldTickPayload {
     const dt = Math.min(rawDt, 0.05);
     this.tickCount++;
 
@@ -955,13 +1001,13 @@ export class TerritoryEngine {
       gridH: this.gridH,
       cellSize: this.cellSize,
       timeLeft: this.timeLeft,
-      players: this.getSnapshots(),
+      players: this.getSnapshots(forWire),
       blastZones: this.blastZones
         .filter((bz) => bz.active)
-        .map((bz) => ({ id: bz.id, x: bz.x, y: bz.y, radius: bz.radius })),
+        .map((bz) => ({ id: bz.id, x: Math.round(bz.x), y: Math.round(bz.y), radius: bz.radius })),
       pickups: this.pickups
         .filter((pk) => pk.active)
-        .map((pk) => ({ id: pk.id, kind: pk.kind, x: pk.x, y: pk.y })),
+        .map((pk) => ({ id: pk.id, kind: pk.kind, x: Math.round(pk.x), y: Math.round(pk.y) })),
       territoryDeltas: deltas.length > 0 ? deltas : undefined,
       events,
       pausedByAdmin: false,
@@ -1138,6 +1184,14 @@ export class TerritoryEngine {
     this.recomputeCounts(p);
   }
 
+  private isHomeSafe(p: InternalPlayer): boolean {
+    if (!p.alive || p.wasOutside) return false;
+    const gx = Math.floor(p.x / this.cellSize);
+    const gy = Math.floor(p.y / this.cellSize);
+    if (!this.isCellPlayable(gx, gy)) return true;
+    return this.territory[gy * this.gridW + gx] === p.numId;
+  }
+
   private resolveCollisions() {
     const aliveList = Array.from(this.players.values()).filter((p) => p.alive);
     const toEliminate: Array<{ victim: InternalPlayer; killer: InternalPlayer | null; reason: string }> = [];
@@ -1205,8 +1259,8 @@ export class TerritoryEngine {
         const b = aliveList[j];
         const dSq = distSq(a.x, a.y, b.x, b.y);
         if (dSq < 22 * 22) {
-          const aHome = !a.wasOutside;
-          const bHome = !b.wasOutside;
+          const aHome = this.isHomeSafe(a);
+          const bHome = this.isHomeSafe(b);
           const aDash = a.isBoosting || (a.powerActive > 0 && a.powerId === 'turbo_dash');
           const bDash = b.isBoosting || (b.powerActive > 0 && b.powerId === 'turbo_dash');
 
@@ -1214,20 +1268,23 @@ export class TerritoryEngine {
             toEliminate.push({ victim: b, killer: a, reason: `Intercepted in ${a.name}'s territory` });
           } else if (bHome && !aHome && a.shieldTimer <= 0) {
             toEliminate.push({ victim: a, killer: b, reason: `Intercepted in ${b.name}'s territory` });
-          } else if (aDash && !bDash && b.shieldTimer <= 0) {
-            toEliminate.push({ victim: b, killer: a, reason: `Rammed by dashing ${a.name}` });
-          } else if (bDash && !aDash && a.shieldTimer <= 0) {
-            toEliminate.push({ victim: a, killer: b, reason: `Rammed by dashing ${b.name}` });
           } else if (!aHome && !bHome) {
-            const d = Math.max(0.001, Math.sqrt(dSq));
-            const nx = (b.x - a.x) / d;
-            const ny = (b.y - a.y) / d;
-            const aTowardB = Math.cos(a.angle) * nx + Math.sin(a.angle) * ny;
-            const bTowardA = Math.cos(b.angle) * -nx + Math.sin(b.angle) * -ny;
-            if (aTowardB > 0.35 && bTowardA < 0.25 && b.shieldTimer <= 0) {
-              toEliminate.push({ victim: b, killer: a, reason: `Ambushed by ${a.name}` });
-            } else if (bTowardA > 0.35 && aTowardB < 0.25 && a.shieldTimer <= 0) {
-              toEliminate.push({ victim: a, killer: b, reason: `Ambushed by ${b.name}` });
+            // Only exposed players outside their home border can be eliminated in body collisions
+            if (aDash && !bDash && b.shieldTimer <= 0) {
+              toEliminate.push({ victim: b, killer: a, reason: `Rammed by dashing ${a.name}` });
+            } else if (bDash && !aDash && a.shieldTimer <= 0) {
+              toEliminate.push({ victim: a, killer: b, reason: `Rammed by dashing ${b.name}` });
+            } else {
+              const d = Math.max(0.001, Math.sqrt(dSq));
+              const nx = (b.x - a.x) / d;
+              const ny = (b.y - a.y) / d;
+              const aTowardB = Math.cos(a.angle) * nx + Math.sin(a.angle) * ny;
+              const bTowardA = Math.cos(b.angle) * -nx + Math.sin(b.angle) * -ny;
+              if (aTowardB > 0.35 && bTowardA < 0.25 && b.shieldTimer <= 0) {
+                toEliminate.push({ victim: b, killer: a, reason: `Ambushed by ${a.name}` });
+              } else if (bTowardA > 0.35 && aTowardB < 0.25 && a.shieldTimer <= 0) {
+                toEliminate.push({ victim: a, killer: b, reason: `Ambushed by ${b.name}` });
+              }
             }
           }
         }
@@ -1238,6 +1295,7 @@ export class TerritoryEngine {
     for (const item of toEliminate) {
       if (eliminatedIds.has(item.victim.id)) continue;
       if (!item.victim.alive) continue;
+      if (this.isHomeSafe(item.victim)) continue;
       if (item.victim.spawnShield > 0 && item.killer && !item.victim.wasOutside) continue;
       eliminatedIds.add(item.victim.id);
       this.eliminatePlayer(item.victim, item.killer, item.reason);
@@ -1291,13 +1349,16 @@ export class TerritoryEngine {
 
   private recomputeCounts(conqueror?: InternalPlayer) {
     const counts = new Map<number, number>();
+    let totalOwned = 0;
     for (let i = 0; i < this.totalCells; i++) {
       const owner = this.territory[i];
       if (owner > 0) {
         counts.set(owner, (counts.get(owner) || 0) + 1);
+        totalOwned++;
       }
     }
 
+    let dominantPlayer: InternalPlayer | null = null;
     for (const p of this.players.values()) {
       const c = counts.get(p.numId) || 0;
       p.territoryCells = c;
@@ -1308,6 +1369,54 @@ export class TerritoryEngine {
 
       if (p.alive && c === 0 && conqueror && conqueror.id !== p.id) {
         this.eliminatePlayer(p, conqueror, `Territory conquered by ${conqueror.name}`);
+      }
+
+      if (p.alive && !dominantPlayer) {
+        const otherOwned = totalOwned - c;
+        if (p.territoryPct >= 92.0 || (p.territoryPct >= 88.0 && otherOwned === 0)) {
+          dominantPlayer = p;
+        }
+      }
+    }
+
+    // Smart Arena Sweep: automatically absorb tiny leftover boundary corners/slivers
+    // once a player reaches 92%+ (or 88%+ uncontested) so they win cleanly at 100.0%
+    if (dominantPlayer && dominantPlayer.territoryPct < 99.95) {
+      let swept = 0;
+      for (let i = 0; i < this.totalCells; i++) {
+        const val = this.territory[i];
+        if (val !== VOID_CELL && val !== dominantPlayer.numId) {
+          this.territory[i] = dominantPlayer.numId;
+          this.pendingDeltas.push(i, dominantPlayer.numId);
+          swept++;
+        }
+      }
+      if (swept > 0) {
+        for (const other of this.players.values()) {
+          if (other.id !== dominantPlayer.id) {
+            other.territoryCells = 0;
+            other.territoryPct = 0;
+            if (other.alive) {
+              other.alive = false;
+              other.deathReason = `Arena conquered by ${dominantPlayer.name}`;
+            }
+          }
+        }
+        dominantPlayer.territoryCells = this.playableCells;
+        dominantPlayer.territoryPct = 100;
+        dominantPlayer.peakPct = 100;
+        dominantPlayer.score += swept * 4;
+        this.pendingEvents.push({
+          id: `vic_${this.tickCount}_${dominantPlayer.numId}`,
+          type: 'victory',
+          actorName: dominantPlayer.name,
+          actorSkinId: dominantPlayer.skinId,
+          cellsClaimed: swept,
+          pctGained: 100,
+          x: dominantPlayer.x,
+          y: dominantPlayer.y,
+          timestamp: Date.now(),
+        });
       }
     }
   }
@@ -1449,27 +1558,27 @@ export class TerritoryEngine {
       gridH: this.gridH,
       cellSize: this.cellSize,
       timeLeft: this.timeLeft,
-      players: this.getSnapshots(),
+      players: this.getSnapshots(true),
       blastZones: this.blastZones
         .filter((bz) => bz.active)
-        .map((bz) => ({ id: bz.id, x: bz.x, y: bz.y, radius: bz.radius })),
+        .map((bz) => ({ id: bz.id, x: Math.round(bz.x), y: Math.round(bz.y), radius: bz.radius })),
       pickups: this.pickups
         .filter((pk) => pk.active)
-        .map((pk) => ({ id: pk.id, kind: pk.kind, x: pk.x, y: pk.y })),
+        .map((pk) => ({ id: pk.id, kind: pk.kind, x: Math.round(pk.x), y: Math.round(pk.y) })),
       territoryRle: encodeRle(this.territory),
       events: [],
     };
   }
 
-  public getSnapshots(): PlayerSnapshot[] {
+  public getSnapshots(forWire = false): PlayerSnapshot[] {
     const out: PlayerSnapshot[] = [];
     for (const p of this.players.values()) {
-      out.push(this.toSnapshot(p));
+      out.push(this.toSnapshot(p, forWire));
     }
     return out;
   }
 
-  private toSnapshot(p: InternalPlayer): PlayerSnapshot {
+  private toSnapshot(p: InternalPlayer, forWire = false): PlayerSnapshot {
     return {
       id: p.id,
       numId: p.numId,
@@ -1496,7 +1605,7 @@ export class TerritoryEngine {
       powerActive: Math.round(p.powerActive * 10) / 10,
       hasShield: p.shieldTimer > 0,
       slowedTimer: Math.round(p.slowedTimer * 10) / 10,
-      trail: p.trail,
+      trail: forWire ? simplifyTrailForWire(p.trail) : p.trail,
       deathReason: p.deathReason,
     };
   }

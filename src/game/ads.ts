@@ -24,9 +24,11 @@ declare global {
   }
 }
 
+const DEFAULT_ADSENSE_CLIENT_ID = 'ca-pub-7782429591716061';
+
 export function getAdConfig(): AdConfigState {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
-  const clientId = (env.VITE_ADSENSE_CLIENT_ID || '').trim();
+  const clientId = (env.VITE_ADSENSE_CLIENT_ID || DEFAULT_ADSENSE_CLIENT_ID).trim();
   const bannerSlotId = (env.VITE_ADSENSE_SLOT_BANNER || '').trim();
   const interstitialSlotId = (env.VITE_ADSENSE_SLOT_INTERSTITIAL || '').trim();
   const rewardedSlotId = (env.VITE_ADSENSE_SLOT_REWARDED || '').trim();
@@ -43,10 +45,37 @@ export function getAdConfig(): AdConfigState {
 
 let adsScriptInjected = false;
 
+function initGoogleAdGlobals() {
+  try {
+    window.adsbygoogle = window.adsbygoogle || [];
+    window.adBreak =
+      window.adBreak ||
+      function (o: Record<string, unknown>) {
+        window.adsbygoogle?.push(o);
+      };
+    window.adConfig =
+      window.adConfig ||
+      function (o: Record<string, unknown>) {
+        window.adsbygoogle?.push(o);
+      };
+    window.adConfig({ preloadAdBreaks: 'on', sound: 'on' });
+  } catch {
+    // ignore ad initialization errors
+  }
+}
+
 export function ensureAdSenseLoaded(): boolean {
   const cfg = getAdConfig();
   if (!cfg.isLiveAdSenseConfigured || typeof document === 'undefined') {
     return false;
+  }
+  const existingScript = document.querySelector('script[src*="adsbygoogle.js"]');
+  if (existingScript) {
+    if (!adsScriptInjected) {
+      adsScriptInjected = true;
+      initGoogleAdGlobals();
+    }
+    return true;
   }
   if (!adsScriptInjected) {
     adsScriptInjected = true;
@@ -57,24 +86,7 @@ export function ensureAdSenseLoaded(): boolean {
       cfg.adsenseClientId
     )}`;
     script.setAttribute('data-ad-frequency-hint', '30s');
-    script.onload = () => {
-      try {
-        window.adsbygoogle = window.adsbygoogle || [];
-        window.adBreak =
-          window.adBreak ||
-          function (o: Record<string, unknown>) {
-            window.adsbygoogle?.push(o);
-          };
-        window.adConfig =
-          window.adConfig ||
-          function (o: Record<string, unknown>) {
-            window.adsbygoogle?.push(o);
-          };
-        window.adConfig({ preloadAdBreaks: 'on', sound: 'on' });
-      } catch {
-        // ignore ad initialization errors
-      }
-    };
+    script.onload = initGoogleAdGlobals;
     document.head.appendChild(script);
   }
   return true;

@@ -54,12 +54,14 @@ export const AdInterstitialModal: React.FC<AdInterstitialModalProps> = ({
     ensureAdSenseLoaded();
     recordAdImpression(0);
 
-    if (cfg.isLiveAdSenseConfigured && slotId && typeof window !== 'undefined') {
-      try {
-        window.adsbygoogle = window.adsbygoogle || [];
-        window.adsbygoogle.push({});
-      } catch {
-        // ignore ad push errors
+    if (cfg.isLiveAdSenseConfigured && typeof window !== 'undefined') {
+      if (slotId) {
+        try {
+          window.adsbygoogle = window.adsbygoogle || [];
+          window.adsbygoogle.push({});
+        } catch {
+          // ignore ad push errors
+        }
       }
       tryTriggerGoogleAdBreak(
         kind === 'rewarded_boost' ? 'reward' : kind === 'match_start' ? 'start' : 'next',

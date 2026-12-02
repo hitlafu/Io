@@ -4259,6 +4259,11 @@ async function bootstrap() {
     });
   });
   const pwaAssetRoot = process.env.NODE_ENV !== "production" ? path.resolve(__dirname, "public") : path.resolve(__dirname, "dist");
+  app.get("/ads.txt", (_req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.sendFile(path.join(pwaAssetRoot, "ads.txt"));
+  });
   app.get("/manifest.json", (_req, res) => {
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache");
